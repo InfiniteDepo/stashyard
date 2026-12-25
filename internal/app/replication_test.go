@@ -69,7 +69,7 @@ func waitFeed(t *testing.T, base, key, repo string, after int64, typ, path strin
 // TestReplicationAuthMatrix is the replication key's side of the authorization matrix: the key serves every
 // replication route for the repositories that grant its peer, and nothing else; it is no credential anywhere else.
 func TestReplicationAuthMatrix(t *testing.T) {
-	nd := cluster(t, 1)[0]
+	nd := clusterWith(t, 1, mcpOn)[0] // with every route of the matrix served
 	a := nd.url
 	createRepo(t, a, `{"name":"priv","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr"]}}}`)
 	createRepo(t, a, `{"name":"other","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["elsewhere"]}}}`)

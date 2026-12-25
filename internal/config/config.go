@@ -71,6 +71,8 @@ type Config struct {
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
 	// Artifactory configures the Artifactory-compatible API under /artifactory (docs/artifactory.md, ADR 0020).
 	Artifactory Artifactory `yaml:"artifactory"`
+	// MCP configures the Model Context Protocol endpoint /mcp for AI clients (docs/mcp.md, ADR 0021).
+	MCP MCP `yaml:"mcp"`
 	// Formats holds settings of single package formats.
 	Formats Formats `yaml:"formats"`
 	// Tracing turns on OpenTelemetry spans for requests and upstream calls. It is not read from the file: serve
@@ -475,6 +477,34 @@ func (r ArtifactoryRate) validate(name string, optional bool) []error {
 	return errs
 }
 
+// MCP configures the Model Context Protocol endpoint /mcp (ADR 0021). It is node configuration, not a run-time
+// setting, because it changes routing: off, /mcp is not routed.
+type MCP struct {
+	// Enabled routes POST /mcp.
+	Enabled bool `yaml:"enabled"`
+	// Rate limits each caller's MCP requests, per node.
+	Rate MCPRate `yaml:"rate"`
+	// APIKeys says whose API keys /mcp accepts: "all" (default) or "service" (service accounts only).
+	APIKeys string `yaml:"apiKeys"`
+}
+
+// MCPRate is a token bucket per caller, as artifactory.rate is.
+type MCPRate = ArtifactoryRate
+
+// Values of mcp.apiKeys.
+const (
+	MCPKeysAll     = "all"
+	MCPKeysService = "service"
+)
+
+func (m MCP) validate() []error {
+	errs := m.Rate.validate("mcp.rate", false)
+	if m.APIKeys != MCPKeysAll && m.APIKeys != MCPKeysService {
+		errs = append(errs, fmt.Errorf("mcp.apiKeys must be %q or %q, not %q", MCPKeysAll, MCPKeysService, m.APIKeys))
+	}
+	return errs
+}
+
 // artifactoryKeyRE matches an Artifactory repository key usable as an alias.
 var artifactoryKeyRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -707,6 +737,7 @@ func Default() Config {
 		Cleanup:  Cleanup{Enabled: true},
 		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000, Timeout: 30 * time.Second}, AQL: ArtifactoryAQL{MaxQueryLength: 6000, MaxResults: 10000, Timeout: 10 * time.Second},
 			Search: ArtifactorySearch{Rate: ArtifactoryRate{PerSecond: 50, Burst: 100}}},
+		MCP: MCP{Rate: MCPRate{PerSecond: 20, Burst: 40}, APIKeys: MCPKeysAll},
 		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
 			Budget: 10 * time.Minute}},
 		Auth: Auth{
@@ -864,6 +895,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"PUBLIC_URL":                      &cfg.Server.PublicURL,
 		"APPLY_FILE":                      &cfg.Apply.File,
 		"ARTIFACTORY_VERSION":             &cfg.Artifactory.Version,
+		"MCP_API_KEYS":                    &cfg.MCP.APIKeys,
 		"OSV_URL":                         &cfg.Vulnerabilities.OSV.URL,
 		"TRIVY_PATH":                      &cfg.Vulnerabilities.Trivy.Path,
 		"TRIVY_SERVER":                    &cfg.Vulnerabilities.Trivy.Server,
@@ -929,6 +961,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"DATABASE_ENTRA_AUTH":             &cfg.Database.EntraAuth,
 		"BLOB_CHECKSUMS_ENABLED":          &cfg.Blob.Checksums.Enabled,
 		"ARTIFACTORY_ENABLED":             &cfg.Artifactory.Enabled,
+		"MCP_ENABLED":                     &cfg.MCP.Enabled,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -952,6 +985,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"ARTIFACTORY_RATE_BURST":              &cfg.Artifactory.Rate.Burst,
 		"ARTIFACTORY_SEARCH_RATE_PER_SECOND":  &cfg.Artifactory.Search.Rate.PerSecond,
 		"ARTIFACTORY_SEARCH_RATE_BURST":       &cfg.Artifactory.Search.Rate.Burst,
+		"MCP_RATE_PER_SECOND":                 &cfg.MCP.Rate.PerSecond,
+		"MCP_RATE_BURST":                      &cfg.MCP.Rate.Burst,
 		"JOBS_WORKERS":                        &cfg.Jobs.Workers,
 		"MAX_CONNECTIONS":                     &cfg.Server.MaxConnections,
 		"MAX_IN_FLIGHT":                       &cfg.Server.MaxInFlight,
@@ -1378,6 +1413,7 @@ func (c Config) Validate() error {
 		errs = append(errs, err)
 	}
 	errs = append(errs, c.Artifactory.validate(c.Server.PublicURL)...)
+	errs = append(errs, c.MCP.validate()...)
 	if c.Server.PublicURL != "" {
 		if u, err := url.Parse(c.Server.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			errs = append(errs, fmt.Errorf("server.publicURL %q must be an absolute http or https URL", c.Server.PublicURL))

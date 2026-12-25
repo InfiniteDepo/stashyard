@@ -31,6 +31,7 @@ Stashyard runs as one static Go binary (or a multi-arch container image for linu
 - [Configuration](https://infinitedepo.github.io/stashyard/configuration/): every setting, as YAML and environment variables
 - [Configuration as code](https://infinitedepo.github.io/stashyard/config-as-code/): users, repositories and permissions in one YAML file
 - [Artifactory-compatible API and JFrog CLI](https://infinitedepo.github.io/stashyard/artifactory/): jf c add, setup-jfrog-cli, aliases, what is available and what is planned
+- [MCP server for AI clients](https://infinitedepo.github.io/stashyard/mcp/): /mcp with an API key, read-only tools for packages, images, versions, metadata and vulnerabilities
 - [Vulnerability gate](https://infinitedepo.github.io/stashyard/vulnerabilities/): OSV and Trivy, policies, exceptions, SBOMs
 - [High availability](https://infinitedepo.github.io/stashyard/ha/): stateless nodes, database failover, rolling upgrades
 - [Replication](https://infinitedepo.github.io/stashyard/replication/): cross-site replicas and promotion

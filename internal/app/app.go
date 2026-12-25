@@ -41,6 +41,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/keyvault"
 	"github.com/infinitedepo/stashyard/internal/ldapauth"
 	"github.com/infinitedepo/stashyard/internal/mail"
+	"github.com/infinitedepo/stashyard/internal/mcp"
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/portal"
@@ -529,6 +530,16 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			Builds: a.Server.Mux()})
 		art.Register(a.Server.Mux())
 		a.Repos.SetNameCheck(art.CheckName)
+	}
+	if cfg.MCP.Enabled {
+		// Off, /mcp is not routed (ADR 0021): the generic 404, and none of its code runs.
+		a.Server.Mux().Handle("POST /mcp", mcp.New(mcp.Options{Repos: a.Repos, Artifacts: a.Artifacts, Access: a.Auth,
+			Gate: a.Vuln, PublicURL: cfg.Server.PublicURL, RatePerSecond: cfg.MCP.Rate.PerSecond, RateBurst: cfg.MCP.Rate.Burst,
+			ServiceKeysOnly: cfg.MCP.APIKeys == config.MCPKeysService, Log: log,
+			Checksums: func(ctx context.Context, digest string) (string, string, error) {
+				sums, err := a.Artifacts.Blobs().Checksums(ctx, digest)
+				return sums.SHA1, sums.MD5, err
+			}}))
 	}
 	if cfg.Apply.File != "" {
 		if err := a.applyFile(ctx, applier, cfg.Apply.File); err != nil {

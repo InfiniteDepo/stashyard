@@ -38,6 +38,9 @@ const (
 	// replicationOnly routes serve peer sites with a replication key only: every other credential, the
 	// administrator's included, is refused with 401 (the key's side is checked in TestReplicationAuthMatrix).
 	replicationOnly = "replication"
+	// apiKeyOnly routes take API keys only: a password, a session or the bootstrap token is refused with 401, and
+	// any user's key is let in, its permissions deciding what it sees (the MCP endpoint, checked in mcp_test.go).
+	apiKeyOnly = "api-key"
 )
 
 // matrixRoute is one row of the matrix: the access class of a route, and the request that exercises it.
@@ -274,6 +277,9 @@ var routeMatrix = map[string]matrixRoute{
 		path: "/api/replication/v1/repositories/{name}/blobs/{digest}?uid={uid}"},
 	"/api/replication/": {class: replicationOnly, path: "/api/replication/v1/no-such-route"},
 
+	// The MCP endpoint, on in this cluster: what each key sees is checked in TestMCP and TestMCPKeys (mcp_test.go).
+	"POST /mcp": {class: apiKeyOnly, body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`},
+
 	// The generic format registers its own routes (mounted under /generic).
 	"GET /{repo}/{path...}":    {class: repoRead, path: "/generic/priv/f.txt"},
 	"HEAD /{repo}/{path...}":   {class: repoRead, path: "/generic/priv/f.txt"},
@@ -428,7 +434,7 @@ func TestAuthMatrix(t *testing.T) {
 		}
 	}
 
-	nd := cluster(t, 1)[0]
+	nd := clusterWith(t, 1, mcpOn)[0]
 	a := nd.url
 	createRepo(t, a, `{"name":"priv","format":"generic","kind":"local"}`)
 	createRepo(t, a, `{"name":"scratch","format":"generic","kind":"local"}`)
@@ -456,6 +462,12 @@ func TestAuthMatrix(t *testing.T) {
 	reader := role{"reader", map[string]string{"Authorization": "Basic " + basic("reader", userPW)}}
 	deployer := role{"deployer", map[string]string{"Authorization": "Basic " + basic("deployer", userPW)}}
 	adm := role{"admin", admin}
+	// The same users with API keys, for the routes that take them only.
+	keyed := func(r role) role {
+		return role{r.name + "'s key", map[string]string{"Authorization": "Bearer " + apiKey(t, a, r.name),
+			"Accept": "application/json, text/event-stream"}}
+	}
+	nobodyKey, readerKey := keyed(nobody), keyed(reader)
 
 	// Real objects for the object-scoped routes: two exceptions on priv, and two requests the reader made.
 	exp := time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
@@ -555,6 +567,12 @@ func TestAuthMatrix(t *testing.T) {
 			refused(reader, 403)
 			check(deployer, path)
 			adminChecks = append(adminChecks, func() { check(adm, adminPath) })
+		case apiKeyOnly:
+			for _, r := range []role{anon, nobody, reader, deployer, adm} {
+				refused(r, 401)
+			}
+			succeeds(nobodyKey, path)
+			succeeds(readerKey, path)
 		case scimOnly, replicationOnly:
 			for _, r := range []role{anon, nobody, reader, deployer, adm} {
 				refused(r, 401)

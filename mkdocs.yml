@@ -111,6 +111,7 @@ nav:
       - Configuration: configuration.md
       - Configuration as code: config-as-code.md
       - Artifactory API and JFrog CLI: artifactory.md
+      - MCP server for AI clients: mcp.md
       - Terraform and OpenTofu provider: terraform-provider.md
       - Web portal: portal.md
       - Artifact properties: properties.md

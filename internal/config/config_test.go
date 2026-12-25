@@ -624,3 +624,42 @@ func TestDefaultTokenLifetimes(t *testing.T) {
 		t.Errorf("default token policy = %+v, want a 90-day default and a 365-day maximum", p)
 	}
 }
+
+func TestMCP(t *testing.T) {
+	c, err := Load("", base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := c.MCP; m.Enabled || m.Rate != (MCPRate{PerSecond: 20, Burst: 40}) || m.APIKeys != MCPKeysAll {
+		t.Errorf("default mcp = %+v, want off, 20/s with bursts of 40, every principal's keys", m)
+	}
+	c, err = Load(writeFile(t, "mcp:\n  enabled: true\n  rate:\n    perSecond: 5\n    burst: 10\n"), base(map[string]string{
+		"STASHYARD_MCP_API_KEYS": "service", "STASHYARD_MCP_RATE_BURST": "15"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := c.MCP; !m.Enabled || m.Rate != (MCPRate{PerSecond: 5, Burst: 15}) || m.APIKeys != MCPKeysService {
+		t.Errorf("mcp = %+v", m)
+	}
+	for _, c := range []struct {
+		name, file string
+		env        map[string]string
+		want       string
+	}{
+		{"no rate", "mcp:\n  rate:\n    perSecond: 0\n", nil, "mcp.rate.perSecond must be between 1 and 1000000, not 0"},
+		{"no burst", "", map[string]string{"STASHYARD_MCP_RATE_BURST": "0"}, "mcp.rate.burst"},
+		{"unknown key policy", "mcp:\n  apiKeys: people\n", nil, `mcp.apiKeys must be "all" or "service", not "people"`},
+		{"bad env bool", "", map[string]string{"STASHYARD_MCP_ENABLED": "maybe"}, "MCP_ENABLED"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := ""
+			if c.file != "" {
+				path = writeFile(t, c.file)
+			}
+			_, err := Load(path, base(c.env))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error = %v, want %q", err, c.want)
+			}
+		})
+	}
+}

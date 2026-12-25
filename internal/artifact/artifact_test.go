@@ -188,6 +188,27 @@ func TestProperties(t *testing.T) {
 			t.Errorf("search %q %v = %d, want %d", tc.q, tc.m, got, tc.want)
 		}
 	}
+	// By package URL prefix: case-sensitive, wildcards taken literally, newest first.
+	for path, purl := range map[string]string{"a.txt": "pkg:npm/lodash@4.17.21", "b.txt": "pkg:npm/lodash-es@1"} {
+		if _, err := pool.Exec(ctx, "UPDATE artifacts SET purl = $1, updated_at = now() - interval '1 hour' * length($1) WHERE repository_id = $2 AND path = $3",
+			purl, repoID, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for prefix, want := range map[string]string{"pkg:npm/lodash@": "a.txt", "pkg:npm/lodash": "b.txt,a.txt",
+		"pkg:npm/Lodash@": "", "pkg:npm/lodash_es@": "", "pkg:npm/%@": ""} {
+		hits, err := s.ByPURLPrefix(ctx, []int64{repoID}, prefix, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, h := range hits {
+			got = append(got, h.Path)
+		}
+		if strings.Join(got, ",") != want {
+			t.Errorf("by purl prefix %q = %v, want %s", prefix, got, want)
+		}
+	}
 	if _, err := artifact.ParsePropertyMatch("bad key=v"); err == nil {
 		t.Error("bad key parsed")
 	}
