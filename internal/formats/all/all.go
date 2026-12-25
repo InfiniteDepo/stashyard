@@ -10,6 +10,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/ansible"
 	"github.com/infinitedepo/stashyard/internal/formats/apk"
 	"github.com/infinitedepo/stashyard/internal/formats/apt"
+	"github.com/infinitedepo/stashyard/internal/formats/bazel"
 	"github.com/infinitedepo/stashyard/internal/formats/cargo"
 	"github.com/infinitedepo/stashyard/internal/formats/chef"
 	"github.com/infinitedepo/stashyard/internal/formats/cocoapods"
@@ -70,5 +71,6 @@ func Register() {
 		format.Register(hex.Format{})
 		format.Register(puppet.Format{})
 		format.Register(chef.Format{})
+		format.Register(bazel.Format{})
 	})
 }
