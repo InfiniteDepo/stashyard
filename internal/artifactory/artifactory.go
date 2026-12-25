@@ -15,7 +15,9 @@
 //   - the storage API (api/storage/...) gives file and folder info, listings and properties (storage.go);
 //   - AQL (api/search/aql) searches files (search.go, internal/artifactory/aql), and so do the quick searches
 //     (api/search/artifact, gavc, prop and checksum; quick.go), through the same scan;
-//   - build info (PUT api/build) is recorded as a Stashyard build through the native API (build.go).
+//   - build info (PUT api/build) is recorded as a Stashyard build through the native API (build.go);
+//   - api/security/token creates a short-lived Stashyard API key through the native API (token.go);
+//   - api/copy and api/move copy and move files through the formats' handlers (copy.go).
 package artifactory
 
 import (
@@ -71,6 +73,9 @@ type Options struct {
 	// Builds serves the native POST /api/v1/builds (the server's mux): PUT api/build records build info through it.
 	// Nil, api/build answers 404.
 	Builds http.Handler
+	// Tokens serves the native POST /api/v1/tokens (the server's mux): POST api/security/token creates keys through
+	// it. Nil, api/security/token answers 404.
+	Tokens http.Handler
 }
 
 // Handler serves the API.
@@ -146,6 +151,18 @@ var routes = map[string]endpoint{
 	"/api/search/gavc":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).gavcSearch},
 	"/api/search/prop":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).propSearch},
 	"/api/search/checksum": {[]string{http.MethodGet, http.MethodHead}, (*Handler).checksumSearch},
+	"/api/security/token":  {[]string{http.MethodPost}, (*Handler).createToken},
+	"/api/security/encryptedPassword": {[]string{http.MethodGet, http.MethodHead},
+		(*Handler).encryptedPassword},
+	"/api/copy/": {[]string{http.MethodPost}, (*Handler).copyFiles},
+	"/api/move/": {[]string{http.MethodPost}, (*Handler).moveFiles},
+}
+
+// searchLimited reports whether a request to p, an escaped path under the prefix, counts against the search rate
+// limit: searches, and the requests that search or write many files, or create keys.
+func searchLimited(p string) bool {
+	return strings.HasPrefix(p, "/api/search/") || strings.HasPrefix(p, "/api/copy/") ||
+		strings.HasPrefix(p, "/api/move/") || p == "/api/build" || p == "/api/security/token"
 }
 
 // ServeHTTP implements http.Handler.
@@ -162,8 +179,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
-	// Build info publishes may search for their dependencies' contents (build.go): the search limit applies.
-	if h.limited(w, r, strings.HasPrefix(p, "/api/search/") || p == "/api/build") {
+	if h.limited(w, r, searchLimited(p)) {
 		return
 	}
 	ep, rest, ok := lookup(p)

@@ -298,25 +298,10 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request, principal *auth
 		h.fail(w, errFolderPut)
 		return
 	}
-	// A virtual repository deploys to its default deploy repository, which the format's handler would name in its
-	// errors (and the answer below names): one the caller may not read is refused here instead, naming only the key
-	// the caller gave, like any deploy the caller may not make (401 to an anonymous caller).
-	target, key := rp, f.key
-	if rp.Kind == repo.Virtual && rp.Virtual != nil && rp.Virtual.DefaultDeploy != "" {
-		readable, err := h.deployTarget(r, principal, rp.Virtual.DefaultDeploy, f.path)
-		if err != nil {
-			h.fail(w, err)
-			return
-		}
-		if readable == nil {
-			if principal.Anonymous() {
-				h.fail(w, auth.ErrUnauthenticated)
-				return
-			}
-			h.fail(w, httpx.Public(fmt.Errorf("%w: deploy on %s", auth.ErrForbidden, f.key)))
-			return
-		}
-		target, key = readable, readable.Name
+	target, key, err := h.deployRepo(r, principal, rp, f.key, f.path)
+	if err != nil {
+		h.fail(w, err)
+		return
 	}
 	sums, err := checksumHeaders(r.Header)
 	if err != nil {
@@ -386,6 +371,28 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request, principal *auth
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+// deployRepo returns the repository a deploy of path to rp (named key by the caller) stores into, and the key the
+// answer names it by. A virtual repository deploys to its default deploy repository, which the format's handler would
+// name in its errors (and the answer names): one the caller may not read is refused here instead, naming only the
+// key the caller gave, like any deploy the caller may not make (401 to an anonymous caller).
+func (h *Handler) deployRepo(r *http.Request, principal *auth.Principal, rp *repo.Repository, key, path string) (
+	*repo.Repository, string, error) {
+	if rp.Kind != repo.Virtual || rp.Virtual == nil || rp.Virtual.DefaultDeploy == "" {
+		return rp, key, nil
+	}
+	readable, err := h.deployTarget(r, principal, rp.Virtual.DefaultDeploy, path)
+	if err != nil {
+		return nil, "", err
+	}
+	if readable == nil {
+		if principal.Anonymous() {
+			return nil, "", auth.ErrUnauthenticated
+		}
+		return nil, "", httpx.Public(fmt.Errorf("%w: deploy on %s", auth.ErrForbidden, key))
+	}
+	return readable, readable.Name, nil
 }
 
 // deployTarget returns the default deploy repository name of a virtual repository if the caller may read path in

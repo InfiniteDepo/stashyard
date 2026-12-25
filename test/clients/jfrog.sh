@@ -15,6 +15,10 @@
 # has; that a read-only key cannot delete; and that a repository the user may not read searches like one that does
 # not exist.
 #
+# jf c add with a password (no --basic-auth-only) has jf ask api/security/token for a Stashyard key, which it then
+# uses; jf rt copy and jf rt move copy and move files (api/copy, api/move), with their properties, and a read-only
+# key, a user without delete, and a target the user may not read change nothing.
+#
 # jf rt build-publish (api/build) records the build info of an upload and a download with --build-name as a closed
 # Stashyard build: the artifact pinned at its sha256, the download as a dependency; publishing the number again fails,
 # and the pinned artifact cannot be deleted.
@@ -57,14 +61,22 @@ KEY=$(printf '%s' "$resp" | jq -er .secret) || fail "no API key in the response"
 case $KEY in sy_*) ;; *) fail "no API key" ;; esac
 
 URL=$API/artifactory/
-# --access-token (Authorization: Bearer), the key as a basic password, and the password itself over basic auth
-# (--basic-auth-only: otherwise jf asks api/security/token for a token, which comes later). --enc-password=false
-# everywhere a password is given: Stashyard has no api/security/encryptedPassword (docs/artifactory.md).
+# --access-token (Authorization: Bearer), the key as a basic password, the password itself over basic auth
+# (--basic-auth-only), and the password with which jf asks api/security/token for a key on its first run.
+# --enc-password=false everywhere a password is given: Stashyard has no encrypted passwords (docs/artifactory.md).
 jf c add token --artifactory-url "$URL" --access-token "$KEY" --interactive=false
 jf c add basic-key --artifactory-url "$URL" --user admin --password "$KEY" --basic-auth-only --enc-password=false --interactive=false
 jf c add basic-password --artifactory-url "$URL" --user admin --password "$ADMIN_PASSWORD" --basic-auth-only --enc-password=false --interactive=false
+jf c add password --artifactory-url "$URL" --user admin --password "$ADMIN_PASSWORD" --enc-password=false --interactive=false
 jf c add wrong-key --artifactory-url "$URL" --access-token "sy_not-a-key-of-this-server" --interactive=false
-for server in token basic-key basic-password; do
+echo "== jf c add with an encrypted password fails, naming --enc-password=false"
+if jf c add encrypted --artifactory-url "$URL" --user admin --password "$ADMIN_PASSWORD" --interactive=false \
+	>"$work/out" 2>&1; then
+	cat "$work/out" >&2
+	fail "jf c add with an encrypted password succeeded"
+fi
+grep -q 'enc-password=false' "$work/out" || { cat "$work/out" >&2; fail "jf c add with an encrypted password: no hint"; }
+for server in token basic-key basic-password password; do
 	echo "== jf rt ping ($server)"
 	out=$(jf rt ping --server-id "$server") || fail "ping with $server"
 	[ "$out" = OK ] || fail "ping with $server answered $out"
@@ -75,6 +87,19 @@ if jf rt ping --server-id wrong-key >"$work/out" 2>&1; then
 	fail "a wrong key was accepted"
 fi
 grep -q 401 "$work/out" || { cat "$work/out" >&2; fail "a wrong key did not answer 401"; }
+# The first run with password asked api/security/token for a key, which jf now keeps and sends instead of the
+# password: a Stashyard key of an hour, with no refresh token (keys are not refreshed).
+echo "== jf c add with a password: a key from api/security/token"
+conf=$(jf c export password | base64 -d) || fail "jf c export password"
+printf '%s' "$conf" | jq -e '(.accessToken | startswith("sy_")) and (.refreshToken // "") == ""' >/dev/null ||
+	fail "the password server's configuration has no Stashyard key: $(printf '%s' "$conf" | jq -c '{accessToken: (.accessToken // "" | .[0:3]), refreshToken}')"
+MINTED=$(printf '%s' "$conf" | jq -r .accessToken)
+key=$(curl -fsS -H "Authorization: Bearer $MINTED" "$API/api/v1/tokens" |
+	jq -e '[.tokens[] | select(.name == "artifactory api/security/token")] | max_by(.createdAt)') ||
+	fail "the key from api/security/token is not listed"
+printf '%s' "$key" | jq -e '(.expiresAt | sub("\\.[0-9]+"; "") | fromdateiso8601) - now | . > 3500 and . <= 3600' \
+	>/dev/null || fail "the key from api/security/token does not expire in an hour: $key"
+out=$(jf rt ping --server-id password) && [ "$out" = OK ] || fail "ping with the key from api/security/token: $out"
 # jf has no switch for the X-JFrog-Art-Api header, which older scripts send; curl stands in for them.
 echo "== X-JFrog-Art-Api"
 out=$(curl -fsS -H "X-JFrog-Art-Api: $KEY" "$API/artifactory/api/system/ping") || fail "ping with X-JFrog-Art-Api"
@@ -349,6 +374,49 @@ code=$(jf rt curl --server-id token -s -o /dev/null -w '%{http_code}' -XDELETE "
 [ "$code" = 204 ] || fail "jf rt curl DELETE user/ answered $code"
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/user/small.bin")
 [ "$code" = 404 ] || fail "GET user/small.bin after the delete answered $code"
+echo "== jf rt copy and jf rt move"
+upload "$work/files/small.bin" mv/src/small.bin
+upload "$work/files/big.bin" mv/src/deep/big.bin
+# transfer <copy|move> <want> <args...>: jf rt copy or move, which must report want files and no failure.
+transfer() {
+	op=$1 want=$2
+	shift 2
+	jf rt "$op" "$@" >"$work/out" || { cat "$work/out" >&2; fail "jf rt $op $*"; }
+	jq -e --argjson n "$want" '.status == "success" and .totals.success == $n and .totals.failure == 0' "$work/out" \
+		>/dev/null || fail "jf rt $op $* reported $(cat "$work/out")"
+}
+transfer copy 2 "$REPO/mv/src/(*)" "$REPO/mv/dry/{1}" --server-id token --dry-run
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/mv/dry/small.bin")
+[ "$code" = 404 ] || fail "jf rt copy --dry-run copied: GET answered $code"
+# With the key from api/security/token, as a password configuration does.
+transfer copy 2 "$REPO/mv/src/(*)" "$REPO/mv/copied/{1}" --server-id password
+check mv/copied/small.bin "$work/files/small.bin"
+check mv/copied/deep/big.bin "$work/files/big.bin"
+storage 'mv/copied/small.bin?properties'
+jq -e '.properties.team == ["infra"]' "$work/out" >/dev/null || fail "the copy's properties: $(cat "$work/out")"
+check mv/src/small.bin "$work/files/small.bin"
+transfer move 2 "$REPO/mv/copied/(*)" "$REPO/mv/moved/{1}" --server-id token
+check mv/moved/deep/big.bin "$work/files/big.bin"
+for p in mv/copied/small.bin mv/copied/deep/big.bin; do
+	code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/$p")
+	[ "$code" = 404 ] || fail "GET $p after jf rt move answered $code"
+done
+# A read-only key copies nothing, and $JF_USER cannot move (no delete), nor copy to a repository it may not read,
+# which answers like one that does not exist.
+jf rt copy "$REPO/mv/src/(*)" "$REPO/mv/ro/{1}" --server-id read-only >"$work/out" 2>&1 || true
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/mv/ro/small.bin")
+[ "$code" = 404 ] || fail "the read-only key copied: GET answered $code"
+jf rt move "$REPO/mv/src/small.bin" "$REPO/mv/user/small.bin" --flat --server-id user >"$work/out" 2>&1 || true
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/mv/src/small.bin")
+[ "$code" = 200 ] || fail "$JF_USER moved without delete: GET of the source answered $code"
+hidden=$(curl -s -o "$work/hidden" -w '%{http_code}' -X POST -H "Authorization: Bearer $USER_KEY" \
+	"$API/artifactory/api/copy/$REPO/mv/src/small.bin?to=/$HIDDEN/small.bin")
+missing=$(curl -s -o "$work/missing" -w '%{http_code}' -X POST -H "Authorization: Bearer $USER_KEY" \
+	"$API/artifactory/api/copy/$REPO/mv/src/small.bin?to=/jf-no-such-repo/small.bin")
+[ "$hidden" = 404 ] && [ "$missing" = 404 ] && cmp -s "$work/hidden" "$work/missing" ||
+	fail "copy to a hidden repository answered $hidden $(cat "$work/hidden"); a missing one $missing $(cat "$work/missing")"
+delete 4 "$REPO/mv/"
+
 echo "== jf rt build-publish"
 BUILD=jf-build NUM=$(date +%s)
 head -c 4096 /dev/urandom >"$work/files/build.bin"

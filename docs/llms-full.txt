@@ -485,7 +485,8 @@ The subset is being rolled out in steps ([ADR 0020](https://infinitedepo.github.
 plain `GET`, `PUT` and `DELETE` from scripts), the storage API (file and folder info, listings, and reading,
 setting and deleting properties), AQL, so `jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`
 and `jf rt delete-props` work, the artifact, GAVC, property and checksum searches, and build-info publishing
-(`jf rt build-publish`), recorded as a [Stashyard build](https://infinitedepo.github.io/stashyard/how-to/builds/). The `setup-jfrog-cli` action works with
+(`jf rt build-publish`), recorded as a [Stashyard build](https://infinitedepo.github.io/stashyard/how-to/builds/), copying and moving files (`jf rt copy`,
+`jf rt move`), and `jf c add` with a password, which `jf` trades for a short-lived Stashyard key. The `setup-jfrog-cli` action works with
 its automatic build-info publish, and the Gradle and Maven Artifactory plugins deploy, with their build-info
 publishing off.**
 This page lists exactly what answers now and keeps that list current as each step ships.
@@ -524,13 +525,29 @@ Other ways to authenticate:
 | `jf c add` options | Sent as | Notes |
 | --- | --- | --- |
 | `--access-token sy_...` | `Authorization: Bearer sy_...` | Recommended. |
+| `--user owner --password <password> --enc-password=false` | A key from `api/security/token`, as `Authorization: Bearer` | On its first run `jf` trades the password for a key of an hour, then sends the key. See below. |
 | `--user owner --password sy_... --basic-auth-only --enc-password=false` | Basic, with the key as the password | For tools that only do Basic. The user name is not checked against the key's owner. |
 | `--user owner --password <password> --basic-auth-only --enc-password=false` | Basic, with a local or LDAP password | Works, with lockout as at sign-in, but every request checks the password: prefer a key. |
 | (scripts) `X-JFrog-Art-Api: sy_...` | An API key | Only `sy_` keys; ignored when `Authorization` is also sent. |
 
-`--basic-auth-only` is needed with a password because otherwise `jf` asks `api/security/token` for a token, which
-is planned, not available yet. `--enc-password=false` is needed because Stashyard has no
-`api/security/encryptedPassword`. JFrog API keys (`AKCp...`) and JFrog access tokens (JWTs) are refused with `401`,
+Without `--basic-auth-only`, `jf` asks `POST api/security/token` for a token on its first command and then sends
+that token instead of the password. Stashyard answers with a new API key of the user (named `artifactory
+api/security/token` in the portal and `GET /api/v1/tokens`), created with the rules of every key: it has the
+permissions of the credentials used, no more (a key made with a read-only or repository-limited key is read-only or
+limited too), and it expires within the lifetime asked for (`expires_in`, an hour by default, as `jf` asks), no later
+than the key used and within the owner's maximum key lifetime. A key from a CI exchange cannot create one. Each is
+audited as `token.create`, marked `"api": "artifactory"`. Keys are not refreshable: the answer has no
+`refresh_token`, so `jf` keeps the key until it expires, and then its requests fail with `401` until `jf c add` is
+run again. For a configuration that lasts, create a key with the expiry you want and use `--access-token`.
+
+`api/security/token` takes only what Stashyard can honour: `username` must be the caller's own (an admin cannot
+create a key for someone else here), `scope` may only be `member-of-groups:*`, `applied-permissions/user` or `api:*`
+(the caller's own permissions), and `expires_in` must be a number of seconds above zero. Refreshing
+(`grant_type=refresh_token`), `audience`, other fields and a body that is not a form answer `400`.
+
+`--enc-password=false` is needed with a password because Stashyard keeps no encrypted form of passwords:
+`api/security/encryptedPassword` answers `409`, which `jf c add` reports as "Your Artifactory server is not
+configured to encrypt passwords". JFrog API keys (`AKCp...`) and JFrog access tokens (JWTs) are refused with `401`,
 saying to create a Stashyard key: Stashyard cannot verify them. Anonymous access works as elsewhere: repositories
 open to anonymous read are listed without credentials.
 
@@ -650,6 +667,10 @@ repository it may not read, or outside the paths it may) answer exactly as for a
 | `GET`/`HEAD /artifactory/api/search/prop?k=v1,v2&k2[&repos=]` | Files by property. |
 | `GET`/`HEAD /artifactory/api/search/checksum?sha256=\|sha1=\|md5=[&repos=]` | Files by content. |
 | `PUT /artifactory/api/build` | Records build info as a closed Stashyard build; `204`. Signed-in callers only. See [Build info](https://infinitedepo.github.io/stashyard/artifactory/#build-info). |
+| `POST /artifactory/api/security/token` | A new API key of the caller, of an hour by default: `{"access_token","expires_in","scope","token_type":"Bearer"}`. Signed-in callers only. See [Connect the JFrog CLI](https://infinitedepo.github.io/stashyard/artifactory/#connect-the-jfrog-cli). |
+| `GET`/`HEAD /artifactory/api/security/encryptedPassword` | `409`: passwords are not encrypted here; use `--enc-password=false`. |
+| `POST /artifactory/api/copy/<key>/<path>?to=/<key>/<path>[&dry=1&failFast=1&suppressLayouts=1]` | Copies a file, or the files under a folder, between `generic` and `maven` repositories; `200` with `{"messages":[...]}`. See [Copy and move](https://infinitedepo.github.io/stashyard/artifactory/#copy-and-move). |
+| `POST /artifactory/api/move/<key>/<path>?to=/<key>/<path>[&dry=1&failFast=1&suppressLayouts=1]` | The same, then deletes the source. |
 
 A remote's upstream is recognised as a repository of this server only when its host is the host of
 `server.publicURL`. A remote that reaches this server by another name (an internal service name, `localhost` or an
@@ -983,11 +1004,41 @@ The answers differ from Artifactory's in these ways:
 Stashyard's CI publishes build info with `jf rt build-publish` (`test/clients/jfrog.sh`) and with the
 `setup-jfrog-cli` post step, and checks the recorded build.
 
+### Copy and move
+
+`jf rt copy` and `jf rt move` search with AQL, then copy or move each file with `POST api/copy/<key>/<path>?to=...`
+or `api/move/...`. Scripts may name a folder instead, whose files are copied or moved together.
+
+- **A copy is a deploy.** The stored content goes through the target repository's format handler, as an upload does,
+  so every check of a deploy applies: deploy permission, the version policy, overwrite rules (a different file at the
+  target answers `409`), size limits, quotas, hooks and audit (`artifact.upload`, marked `"api": "artifactory"`). The
+  content is still stored once. The file's properties go with it.
+- **A move is a copy, then a delete** of the source through its format handler, which needs `delete` on it and
+  honours legal holds and release and build pins: a file that cannot be deleted stays, and the answer says the copy
+  was made but the source was not deleted.
+- **Checked first.** Before anything is written, every file is checked for `deploy` on the target and, for a move,
+  `delete` on the source: a request the caller may not make in full changes nothing (`403`).
+- **Hidden equals missing.** A source or a target the caller cannot read answers exactly like one that does not
+  exist (`404`, or `401` when anonymous). A remote's cache (`<remote>-cache`) can be copied from, not moved from or
+  copied into.
+- **Paths.** `to` names the new path of a file. When it ends with `/`, or is a repository's root, the file goes
+  under it with its own name, and a folder goes under it with its own name; otherwise a folder's files go under `to`
+  with their paths below the folder. `to` may leave out its leading `/`, as `jf` sends it. A folder copied or moved
+  into itself, a file onto itself and a move of a whole repository answer `400`.
+- **Bounds.** A folder is at most `artifactory.folderDelete.maxFiles` (10,000) files, the files the caller can read
+  among them, as for a folder delete; above that the answer is `409`. Copies and moves count against the search rate
+  limit (`artifactory.search.rate`).
+- **Parameters.** `dry=1` checks the request as above and writes nothing. `failFast=1` stops at the first file that
+  fails; by default the others are still copied. When any file fails, the answer is Artifactory's error shape with
+  one error per file that failed (at most 100), its status that of the first, whose message also says how many files
+  were copied. `suppressLayouts` is accepted and changes nothing: Stashyard has no repository layouts, so paths are
+  never translated.
+
 ### Planned
 
 In the order they ship ([ADR 0020, Rollout](https://infinitedepo.github.io/stashyard/adr/0020-artifactory-api/#rollout)):
 
-1. `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
+1. Multi-valued properties, and OIDC sign-in (`access/api/v1/oidc/token`) for `setup-jfrog-cli`.
 
 Every other path under `/artifactory/api/` answers `404` with `{"errors":[{"status":404,"message":"not found: no
 such resource"}]}` today.
@@ -997,7 +1048,9 @@ such resource"}]}` today.
 | Area | Artifactory | Stashyard |
 | --- | --- | --- |
 | Credentials | Passwords, API keys, access tokens (JWT) | Stashyard keys (`sy_...`) and passwords; JFrog keys and tokens are refused |
-| `jf c add` with a password | Encrypts it, then mints a token | Needs `--basic-auth-only --enc-password=false` until `api/security/token` ships |
+| `jf c add` with a password | Encrypts it, then mints a refreshable token | Needs `--enc-password=false`; the key from `api/security/token` lasts an hour and is not refreshed, so `jf c add` must be run again |
+| `api/security/token` | Any user (for admins), scopes, audiences, refresh tokens, tokens that never expire | The caller's own key with the caller's permissions, always expiring; no refresh |
+| Copy and move | Any repository types; folders are items; layout translation | Between `generic` and `maven` repositories, file by file through the deploy checks; at most `artifactory.folderDelete.maxFiles` files; no layouts |
 | Errors | `{"errors":[{"status","message"}]}` | The same shape, under `/artifactory/` only; `/api/v1` keeps its own |
 | Hidden repositories | `403` or `404`, depending on the call | Always the same as missing: `404`, or `401` when anonymous |
 | Repository create, update, delete | REST API | Not here: use [config as code](https://infinitedepo.github.io/stashyard/config-as-code/), `/api/v1` or the [Terraform provider](https://infinitedepo.github.io/stashyard/terraform-provider/) |
