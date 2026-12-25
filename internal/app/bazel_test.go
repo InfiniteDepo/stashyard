@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -13,8 +14,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/blob"
 )
 
 // bazelArchive builds a module's source archive as git archive makes it: <top>/MODULE.bazel and a BUILD file, or
@@ -240,4 +245,167 @@ func TestBazelRegistry(t *testing.T) {
 	mustDo(t, 404, "DELETE", base+"/modules/corp_tools/1.10.0", "", admin)
 	// With no local copy left, the upstream's corp_tools is offered again.
 	mustDo(t, 200, "GET", base+"/modules/corp_tools/9.9.9/MODULE.bazel", "", admin)
+}
+
+// TestBazelDeletePermissions covers deletes by a user whose grant covers some versions only, directly and through
+// a virtual repository, and anonymous deletes, refused before anything else.
+func TestBazelDeletePermissions(t *testing.T) {
+	n := cluster(t, 1)[0]
+	u := n.url
+	createRepo(t, u, `{"name":"bzd-local","format":"bazel","kind":"local"}`)
+	createRepo(t, u, `{"name":"bzd-remote","format":"bazel","kind":"remote","remote":{"url":"http://192.0.2.1"}}`)
+	createRepo(t, u, `{"name":"bzd","format":"bazel","kind":"virtual","virtual":{"members":["bzd-local","bzd-remote"],"defaultDeploy":"bzd-local"}}`)
+	for _, v := range []string{"1.0.0", "2.0.0", "3.0.0", "4.0.0"} {
+		mustDo(t, 201, "POST", u+"/bazel/bzd-local/api/modules", string(bazelArchive(t, "", `module(name = "corp_tools", version = "`+v+`")`)), admin)
+	}
+	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"bzdel","password":"`+userPW+`"}`, admin)
+	dev := map[string]string{"Authorization": "Bearer " + newKey(t, u, "bzdel")}
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"bzd-del","repositories":["bzd","bzd-local"],
+		"paths":["corp_tools/1.0.0/**","corp_tools/2.0.0/**"],"grants":[{"user":"bzdel","actions":["read","delete"]}]}`, admin)
+
+	// Anonymous callers are refused first, whatever the repository or version.
+	for _, p := range []string{"/bazel/bzd/modules/corp_tools/1.0.0", "/bazel/bzd-local/modules/corp_tools/3.0.0",
+		"/bazel/bzd-remote/modules/corp_tools/1.0.0", "/bazel/bzd-local/modules/no_such/1.0.0"} {
+		mustDo(t, 401, "DELETE", u+p, "", nil)
+	}
+	// Directly, and through the virtual repository: the granted versions only.
+	mustDo(t, 403, "DELETE", u+"/bazel/bzd-local/modules/corp_tools/3.0.0", "", dev)
+	mustDo(t, 403, "DELETE", u+"/bazel/bzd/modules/corp_tools/4.0.0", "", dev)
+	mustDo(t, 204, "DELETE", u+"/bazel/bzd-local/modules/corp_tools/1.0.0", "", dev)
+	mustDo(t, 204, "DELETE", u+"/bazel/bzd/modules/corp_tools/2.0.0", "", dev)
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		mustDo(t, 404, "GET", u+"/bazel/bzd-local/modules/corp_tools/"+v+"/source.json", "", admin)
+	}
+	for _, v := range []string{"3.0.0", "4.0.0"} {
+		mustDo(t, 200, "GET", u+"/bazel/bzd-local/modules/corp_tools/"+v+"/source.json", "", admin)
+	}
+	mustDo(t, 405, "DELETE", u+"/bazel/bzd-remote/modules/corp_tools/1.0.0", "", admin)
+}
+
+// TestBazelStoredWithoutMetadata covers a file at a module archive's path stored by other means than a publish (no
+// metadata): it is no module version, not a server error.
+func TestBazelStoredWithoutMetadata(t *testing.T) {
+	n := cluster(t, 1)[0]
+	u := n.url
+	createRepo(t, u, `{"name":"bzm-local","format":"bazel","kind":"local"}`)
+	createRepo(t, u, `{"name":"bzm","format":"bazel","kind":"virtual","virtual":{"members":["bzm-local"]}}`)
+	ctx := context.Background()
+	rp, err := n.app.Repos.Get(ctx, "bzm-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := bazelArchive(t, "", `module(name = "plain", version = "1.0.0")`)
+	upl, err := n.app.Blobs.Ingest(ctx, bytes.NewReader(body), blob.Expect{Size: int64(len(body))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.app.Artifacts.Put(ctx, rp.ID, "plain/1.0.0/plain-1.0.0.tar.gz", upl, artifact.PutOptions{ContentType: "application/gzip"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{u + "/bazel/bzm-local", u + "/bazel/bzm"} {
+		for _, p := range []string{"/modules/plain/1.0.0/MODULE.bazel", "/modules/plain/1.0.0/source.json",
+			"/files/plain/1.0.0/plain-1.0.0.tar.gz", "/modules/plain/metadata.json"} {
+			mustDo(t, 404, "GET", base+p, "", admin)
+		}
+	}
+}
+
+// TestBazelRemoteFiles covers what a remote takes from its upstream: overlay files (nested, dot files, a wrong
+// integrity), a local_path source refused, and the upstream's credentials sent to its own host only.
+func TestBazelRemoteFiles(t *testing.T) {
+	own := bazelArchive(t, "", `module(name = "own_mod", version = "1.0.0")`)
+	far := bazelArchive(t, "", `module(name = "far_mod", version = "1.0.0")`)
+	overlay := map[string][]byte{"BUILD.bazel": []byte("filegroup(name = \"x\")\n"), "sub/dir/defs.bzl": []byte("X = 1\n"),
+		".bazelrc": []byte("common --x\n"), "bad.txt": []byte("not what source.json says")}
+	var mu sync.Mutex
+	auths := map[string]string{} // path -> the Authorization header it came with
+	record := func(r *http.Request) {
+		mu.Lock()
+		auths[r.Host+r.URL.Path] = r.Header.Get("Authorization")
+		mu.Unlock()
+	}
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		if r.URL.Path == "/far_mod-1.0.0.tar.gz" {
+			_, _ = w.Write(far)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer files.Close()
+	var up *httptest.Server
+	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		src := func(v map[string]any) { _ = json.NewEncoder(w).Encode(v) }
+		switch r.URL.Path {
+		case "/modules/own_mod/metadata.json", "/modules/far_mod/metadata.json", "/modules/ovl_mod/metadata.json",
+			"/modules/lp_mod/metadata.json":
+			_, _ = w.Write([]byte(`{"versions":["1.0.0"]}`))
+		case "/modules/own_mod/1.0.0/source.json":
+			src(map[string]any{"url": up.URL + "/archives/own_mod-1.0.0.tar.gz", "integrity": sri(own)})
+		case "/archives/own_mod-1.0.0.tar.gz":
+			_, _ = w.Write(own)
+		case "/modules/far_mod/1.0.0/source.json":
+			src(map[string]any{"url": files.URL + "/far_mod-1.0.0.tar.gz", "integrity": sri(far)})
+		case "/modules/ovl_mod/1.0.0/source.json":
+			o := map[string]string{}
+			for name, b := range overlay {
+				o[name] = sri(b)
+			}
+			o["bad.txt"] = sri([]byte("something else"))
+			src(map[string]any{"url": up.URL + "/archives/own_mod-1.0.0.tar.gz", "integrity": sri(own), "overlay": o})
+		case "/modules/lp_mod/1.0.0/source.json":
+			src(map[string]any{"type": "local_path", "path": "/etc"})
+		default:
+			if name, ok := strings.CutPrefix(r.URL.Path, "/modules/ovl_mod/1.0.0/overlay/"); ok && overlay[name] != nil {
+				_, _ = w.Write(overlay[name])
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+
+	n := cluster(t, 1)[0]
+	u := n.url
+	createRepo(t, u, `{"name":"bzr-remote","format":"bazel","kind":"remote","remote":{"url":"`+up.URL+`","username":"u","password":"secret",
+		"fileHosts":["`+strings.TrimPrefix(files.URL, "http://")+`"]}}`)
+	base := u + "/bazel/bzr-remote"
+
+	// Overlay files: nested, a dot file, and one that does not match its integrity.
+	for name, b := range overlay {
+		if name == "bad.txt" {
+			continue
+		}
+		if r := mustDo(t, 200, "GET", base+"/modules/ovl_mod/1.0.0/overlay/"+name, "", admin); !bytes.Equal(r.body, b) {
+			t.Errorf("overlay %s = %q", name, r.body)
+		}
+	}
+	mustDo(t, 502, "GET", base+"/modules/ovl_mod/1.0.0/overlay/bad.txt", "", admin)
+	mustDo(t, 404, "GET", base+"/modules/ovl_mod/1.0.0/overlay/sub/other.bzl", "", admin)
+
+	// A local_path source names a directory on the client's machine: refused.
+	mustDo(t, 502, "GET", base+"/modules/lp_mod/1.0.0/source.json", "", admin)
+
+	// The upstream's credentials go to its own host, never to a remote.fileHosts host.
+	var s map[string]any
+	mustDo(t, 200, "GET", base+"/modules/far_mod/1.0.0/source.json", "", admin).json(t, &s)
+	if s["url"] != base+"/files/far_mod/1.0.0/far_mod-1.0.0.tar.gz" {
+		t.Fatalf("far source.json = %v", s)
+	}
+	if r := mustDo(t, 200, "GET", s["url"].(string), "", admin); !bytes.Equal(r.body, far) {
+		t.Error("the file host's archive differs")
+	}
+	if r := mustDo(t, 200, "GET", base+"/files/own_mod/1.0.0/own_mod-1.0.0.tar.gz", "", admin); !bytes.Equal(r.body, own) {
+		t.Error("the upstream's archive differs")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	fileHost, upHost := strings.TrimPrefix(files.URL, "http://"), strings.TrimPrefix(up.URL, "http://")
+	if a, ok := auths[fileHost+"/far_mod-1.0.0.tar.gz"]; !ok || a != "" {
+		t.Errorf("the file host got Authorization %q (asked: %v)", a, ok)
+	}
+	if a := auths[upHost+"/archives/own_mod-1.0.0.tar.gz"]; !strings.HasPrefix(a, "Basic ") {
+		t.Errorf("the upstream's own archive got Authorization %q", a)
+	}
 }

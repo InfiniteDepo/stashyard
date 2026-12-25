@@ -44,10 +44,11 @@ func integrity(digest string) string {
 	return "sha256-" + base64.StdEncoding.EncodeToString(b)
 }
 
-// publisher checks that the caller is logged in and may deploy to rp and its deploy target, which it returns.
-func (h *handler) publisher(r *http.Request, rp *repo.Repository, p string) (*repo.Repository, error) {
+// publisher checks that the caller is logged in and may take action (deploy or delete) on rp and its deploy target,
+// at the repository's root and at p, and returns the deploy target. Anonymous callers are refused first.
+func (h *handler) publisher(r *http.Request, rp *repo.Repository, p string, action auth.Action) (*repo.Repository, error) {
 	if h.svc.Auth.Actor(r) == "anonymous" {
-		return nil, fmt.Errorf("%w: log in to publish", auth.ErrUnauthenticated) // before reading the body
+		return nil, fmt.Errorf("%w: log in to publish or delete modules", auth.ErrUnauthenticated) // before reading the body
 	}
 	target, err := h.deployTarget(r, rp)
 	if err != nil {
@@ -55,7 +56,7 @@ func (h *handler) publisher(r *http.Request, rp *repo.Repository, p string) (*re
 	}
 	for _, res := range []string{"", p} {
 		for _, dst := range []*repo.Repository{rp, target} {
-			if err := h.svc.Auth.Authorize(r, dst, res, auth.Deploy); err != nil {
+			if err := h.svc.Auth.Authorize(r, dst, res, action); err != nil {
 				return nil, err
 			}
 		}
@@ -92,7 +93,7 @@ func uploadBody(r *http.Request) (io.Reader, func(), error) {
 // succeeds (a retried publish), another is refused with 409.
 func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Repository) {
 	ctx := r.Context()
-	target, err := h.publisher(r, rp, "")
+	target, err := h.publisher(r, rp, "", auth.Deploy)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -115,7 +116,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		return
 	}
 	p := archivePath(decl.Name, decl.Version)
-	if _, err := h.publisher(r, rp, p); err != nil {
+	if _, err := h.publisher(r, rp, p, auth.Deploy); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -261,16 +262,10 @@ func readModuleArchive(r io.Reader) ([]byte, string, error) {
 func (h *handler) delete(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name, version string) {
 	ctx := r.Context()
 	p := archivePath(name, version)
-	target, err := h.deployTarget(r, rp)
+	target, err := h.publisher(r, rp, p, auth.Delete)
 	if err != nil {
 		h.fail(w, err)
 		return
-	}
-	for _, dst := range []*repo.Repository{rp, target} {
-		if err := h.svc.Auth.Authorize(r, dst, p, auth.Delete); err != nil {
-			h.fail(w, err)
-			return
-		}
 	}
 	if err := h.svc.Artifacts.Delete(ctx, target.ID, p); err != nil {
 		h.fail(w, err)
@@ -309,11 +304,21 @@ func (h *handler) localVersions(ctx context.Context, rp *repo.Repository, name s
 	var out []string
 	for _, a := range page {
 		v, file, ok := strings.Cut(strings.TrimPrefix(a.Path, name+"/"), "/")
-		if ok && validVersion(v) && file == archiveName(name, v) {
+		if ok && validVersion(v) && file == archiveName(name, v) && readMeta(a.Metadata) != nil {
 			out = append(out, v)
 		}
 	}
 	return out, nil
+}
+
+// readMeta reads a published archive's metadata; nil for a file stored at its path by other means, which is no
+// module version.
+func readMeta(b []byte) *meta {
+	var md meta
+	if json.Unmarshal(b, &md) != nil || md.ModuleFile == "" || md.Integrity == "" {
+		return nil
+	}
+	return &md
 }
 
 // localMeta returns a hosted version's archive and its metadata.
@@ -322,9 +327,9 @@ func (h *handler) localMeta(ctx context.Context, rp *repo.Repository, name, vers
 	if err != nil {
 		return nil, meta{}, err
 	}
-	var md meta
-	if err := json.Unmarshal(a.Metadata, &md); err != nil || md.ModuleFile == "" || md.Integrity == "" {
-		return nil, meta{}, fmt.Errorf("%s@%s: the stored metadata is unreadable", name, version)
+	md := readMeta(a.Metadata)
+	if md == nil {
+		return nil, meta{}, fmt.Errorf("%w: %s@%s: the file at its path was not published as a module", artifact.ErrNotFound, name, version)
 	}
-	return a, md, nil
+	return a, *md, nil
 }

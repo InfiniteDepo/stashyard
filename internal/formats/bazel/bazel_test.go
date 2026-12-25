@@ -212,6 +212,8 @@ func TestArchiveLink(t *testing.T) {
 		{rp("https://bcr.bazel.build"), src("https://github.com/o/r/releases/download/v1/r-v1.tar.gz", `,"type":"archive"`), "r-v1.tar.gz"},
 		{rp("https://bcr.example.org"), src("https://github.com/o/r/archive/v1.tar.gz", ""), ""}, // not a default host here
 		{rp("https://bcr.example.org", "files.example.org"), src("https://files.example.org/a/b.zip", ""), "b.zip"},
+		{rp("http://bcr.example.org", "files.example.org"), src("http://files.example.org/a/b.zip", ""), "b.zip"},
+		{rp("https://bcr.example.org", "files.example.org"), src("http://files.example.org/a/b.zip", ""), ""}, // plain http
 		{rp("http://registry.example.org:8080"), src("http://registry.example.org:8080/files/a.tar.gz", ""), "a.tar.gz"},
 		{rp("https://registry.example.org"), src("http://registry.example.org/files/a.tar.gz", ""), ""}, // plain http
 		{rp("https://bcr.bazel.build"), src("http://github.com/o/r/archive/v1.tar.gz", ""), ""},         // plain http
@@ -266,7 +268,8 @@ func TestNames(t *testing.T) {
 			t.Errorf("validFile(%q) = true", s)
 		}
 	}
-	if !validOverlay("sub/BUILD.bazel") || validOverlay("../x") || validOverlay("a//b") || validOverlay("/a") {
+	if !validOverlay("sub/BUILD.bazel") || !validOverlay(".bazelrc") || !validOverlay("sub/.bazelignore") || validOverlay("../x") ||
+		validOverlay("a/./b") || validOverlay(".") || validOverlay("a//b") || validOverlay("/a") {
 		t.Error("validOverlay")
 	}
 }

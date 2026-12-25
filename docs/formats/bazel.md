@@ -65,18 +65,20 @@ registry. A remote serves `source.json` with the archive's `url` pointed at itse
 through Stashyard, when the archive's URL is
 
 - on the upstream registry's own host (with the upstream's credentials), or
-- an https URL on a host `remote.fileHosts` lists (without them). For a remote of `bcr.bazel.build` that lists none,
+- a URL on a host `remote.fileHosts` lists (without them), over https, or plain http only from a plain http
+  upstream. For a remote of `bcr.bazel.build` that lists none,
   these are `github.com`, `codeload.github.com`, `objects.githubusercontent.com` and
   `release-assets.githubusercontent.com`, where most BCR modules' archives are.
 
-Any other archive, and a source of another `type` (`git_repository`), is left where the upstream says: Bazel
+Any other archive, and a `git_repository` source, is left where the upstream says: Bazel
 downloads it from there itself, and still checks its integrity. Add a module's archive host to `remote.fileHosts`
 to have it cached too. The `mirror_urls` of an archive served through Stashyard are dropped, and so are the
 `mirrors` of the upstream's `bazel_registry.json`: Bazel would try them before the server.
 
 A remote checks what it caches against the `source.json` it came with: a source archive, patch or overlay file must
 match the `integrity` given for it (SHA-256, SHA-384 or SHA-512), or it is answered with `502` and not cached. A
-`metadata.json` without a list of versions is refused the same way; versions Bazel could not read are left out.
+`metadata.json` without a list of versions is refused the same way, and so is a `source.json` of type `local_path`,
+which would point Bazel at a directory on its own machine; versions Bazel could not read are left out.
 
 ## The registry
 
@@ -87,7 +89,7 @@ match the `integrity` given for it (SHA-256, SHA-384 or SHA-512), or it is answe
 | `GET /modules/<name>/<version>/MODULE.bazel` | A version's module file. |
 | `GET /modules/<name>/<version>/source.json` | Where a version's source archive is (`url`), its `integrity` and `strip_prefix`, and from a remote its patches and overlay. |
 | `GET /modules/<name>/<version>/patches/<file>` | A patch a remote version's `source.json` names. |
-| `GET /modules/<name>/<version>/overlay/<path>` | An overlay file a remote version's `source.json` names. |
+| `GET /modules/<name>/<version>/overlay/<path>` | An overlay file a remote version's `source.json` names (dot files such as `.bazelrc` too). |
 | `GET /files/<name>/<version>/<file>` | A version's source archive, through the vulnerability gate. |
 | `POST /api/modules` | Publishes a module version (below). |
 | `DELETE /modules/<name>/<version>` | Deletes a version from a local repository (`delete` permission). |
@@ -119,7 +121,8 @@ count. When `MODULE.bazel` is in a top directory, every entry must be in it, and
 The registry files are made from the archive: `MODULE.bazel` is the archive's own, and `source.json` gives the
 archive's URL on the repository and its SHA-256 `integrity`. A version is immutable unless `local.allowOverwrite`:
 publishing the same archive again succeeds, another is refused with `409`. Publishing needs `deploy` on the
-repository and on the version's path (`<name>/<version>/...`); deleting needs `delete`.
+repository and on the version's path (`<name>/<version>/...`); deleting needs `delete` on both. Both refuse
+anonymous callers first.
 
 Published modules have no patches or overlay files: put the module as it should build in the archive.
 
@@ -154,7 +157,9 @@ release, `1.10` after `1.9`).
 
 ## Compatibility notes
 
-- Modules whose `source.json` is of type `local_path` are passed through as the upstream has them; they only make
-  sense in a registry on the same machine.
+- A remote refuses modules whose `source.json` is of type `local_path` (`502`): they only make sense in a registry
+  on the same machine.
+- A file stored at a module archive's path by other means than a publish (without the metadata a publish records)
+  is not a module version: the registry answers `404` for it.
 - Yanking from a local repository is not supported: delete the version instead.
 - `bazel mod` and `bazel fetch` read the same files as `bazel build` and work the same way.

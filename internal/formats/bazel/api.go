@@ -190,7 +190,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, name, version st
 	notFound := fmt.Errorf("%w: %s@%s", artifact.ErrNotFound, name, version)
 	switch rp.Kind {
 	case repo.Local:
-		if _, err := h.svc.Artifacts.Get(ctx, rp.ID, archivePath(name, version)); err != nil {
+		if _, _, err := h.localMeta(ctx, rp, name, version); err != nil {
 			return nil, err
 		}
 		return rp, nil

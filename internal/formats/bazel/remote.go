@@ -236,8 +236,13 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, name, ver
 			return nil, err
 		}
 		if file == "source.json" {
-			if _, err := parseSource(b); err != nil {
+			s, err := parseSource(b)
+			if err != nil {
 				return nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, rel, err) //nolint:errorlint // reported, not matched
+			}
+			if s.str("type") == "local_path" {
+				// A path on the client's own machine: no registry the server proxies has a reason to name one.
+				return nil, fmt.Errorf("%w: %s: a local_path source is not served from a remote", remote.ErrUpstream, rel)
 			}
 		}
 		return b, nil
@@ -272,7 +277,8 @@ func (s source) files(kind string) map[string]string {
 }
 
 // archiveLink decides where a remote fetches a version's source archive from: the archive's URL, on the upstream's
-// host or over https on one the remote allows (remote.fileHosts), and the file name it is served by. ok is false
+// host or on one the remote allows (remote.fileHosts), over https (or plain http from a plain http upstream), and
+// the file name it is served by. ok is false
 // for an archive left where the upstream has it.
 func archiveLink(rp *repo.Repository, s source) (link, file string, ok bool) {
 	if !s.isArchive() {
@@ -288,7 +294,7 @@ func archiveLink(rp *repo.Repository, s source) (link, file string, ok bool) {
 	}
 	switch {
 	case u.Host == base.Host && (u.Scheme == "https" || (u.Scheme == "http" && base.Scheme == "http")):
-	case u.Scheme == "https" && slices.Contains(fileHosts(rp), u.Host):
+	case (u.Scheme == "https" || (u.Scheme == "http" && base.Scheme == "http")) && slices.Contains(fileHosts(rp), u.Host):
 	default:
 		return "", "", false
 	}

@@ -62,8 +62,10 @@ var (
 	// (after "-") and build metadata (after "+"). The empty version, which Bazel allows for overridden modules,
 	// is not a registry version.
 	versionRE = regexp.MustCompile(`^[0-9A-Za-z]+(\.[0-9A-Za-z]+)*(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
-	// fileRE is a file name: a source archive, a patch, or an overlay path segment.
+	// fileRE is a file name: a source archive or a patch.
 	fileRE = regexp.MustCompile(`^[A-Za-z0-9_+@=-][A-Za-z0-9._+@=-]{0,199}$`)
+	// overlaySegRE is a segment of an overlay file's path, which may be a dot file such as .bazelrc.
+	overlaySegRE = regexp.MustCompile(`^[A-Za-z0-9._+@=-]{1,200}$`)
 )
 
 func validName(s string) bool    { return nameRE.MatchString(s) && !strings.Contains(s, "..") }
@@ -72,14 +74,15 @@ func validVersion(s string) bool { return len(s) <= 128 && versionRE.MatchString
 // validFile reports whether s is a file name the server stores: no path, no "." or "..".
 func validFile(s string) bool { return fileRE.MatchString(s) && s != "." && s != ".." }
 
-// validOverlay reports whether s is a relative path of file names, as an overlay's keys are.
+// validOverlay reports whether s is a relative path of file names, as an overlay's keys are: dot files are allowed,
+// "." and ".." are not.
 func validOverlay(s string) bool {
 	segs := strings.Split(s, "/")
 	if len(segs) > 32 || len(s) > 1024 {
 		return false
 	}
 	for _, seg := range segs {
-		if !validFile(seg) {
+		if !overlaySegRE.MatchString(seg) || seg == "." || seg == ".." {
 			return false
 		}
 	}
