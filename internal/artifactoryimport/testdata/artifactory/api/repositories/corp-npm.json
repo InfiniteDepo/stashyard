@@ -1,0 +1,19 @@
+{
+  "key": "corp-npm",
+  "rclass": "remote",
+  "packageType": "npm",
+  "description": "",
+  "url": "https://npm.corp.example.com/",
+  "repoLayoutRef": "npm-default",
+  "offline": false,
+  "socketTimeoutMillis": 15000,
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "projectKey": "",
+  "environments": []
+}

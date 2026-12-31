@@ -1,0 +1,51 @@
+{
+  "name": "dev-read",
+  "repo": {
+    "include-patterns": [
+      "com/acme/**",
+      "@acme/**"
+    ],
+    "exclude-patterns": [
+      ""
+    ],
+    "repositories": [
+      "libs-snapshot-local",
+      "npm-local"
+    ],
+    "actions": {
+      "users": {
+        "dana": [
+          "write",
+          "annotate"
+        ]
+      },
+      "groups": {
+        "developers": [
+          "read",
+          "write",
+          "delete",
+          "managedXrayMeta"
+        ]
+      }
+    }
+  },
+  "build": {
+    "include-patterns": [
+      "acme-app/**"
+    ],
+    "exclude-patterns": [
+      ""
+    ],
+    "repositories": [
+      "artifactory-build-info"
+    ],
+    "actions": {
+      "groups": {
+        "developers": [
+          "read",
+          "write"
+        ]
+      }
+    }
+  }
+}

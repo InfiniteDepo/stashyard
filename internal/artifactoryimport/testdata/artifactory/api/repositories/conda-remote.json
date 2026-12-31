@@ -1,0 +1,19 @@
+{
+  "key": "conda-remote",
+  "rclass": "remote",
+  "packageType": "conda",
+  "description": "",
+  "url": "https://conda.example.org/main",
+  "repoLayoutRef": "simple-default",
+  "offline": false,
+  "socketTimeoutMillis": 15000,
+  "includesPattern": "**.tar.bz2",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "projectKey": "",
+  "environments": []
+}

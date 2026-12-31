@@ -1,0 +1,19 @@
+{
+  "key": "localhost-remote",
+  "rclass": "remote",
+  "packageType": "npm",
+  "description": "",
+  "url": "http://localhost:4873/",
+  "repoLayoutRef": "npm-default",
+  "offline": false,
+  "socketTimeoutMillis": 15000,
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "projectKey": "",
+  "environments": []
+}

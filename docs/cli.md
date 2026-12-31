@@ -124,9 +124,10 @@ Commands (through the REST API, as the signed-in user or -token):
                   [-repositories a,b] [-read-only=true|false] [-token-lifetime 2h]
   ci-trust update <name> -f <changes.json|yaml>   Merge the file's fields into the rule (a null claim removes it)
   ci-trust delete <name>
-  artifactory-import -url <Artifactory base URL> -token-file <file> [-dry-run]
+  artifactory-import -url <Artifactory base URL> -token-file <file> [-dry-run] [-allow-internal-remotes]
                                   Create the repositories, users, groups and permission targets of an Artifactory
-                                  instance here; configuration only, no artifacts (docs/how-to/artifactory-import.md)
+                                  instance here; configuration only, no artifacts. Objects Stashyard has already are
+                                  never changed. Exits 1 if any object is not imported (docs/how-to/artifactory-import.md)
   users list
   users get <name>
   users create <name> [-admin] [-password-stdin] [-service -owner-group <group>] [-display-name <n>] [-email <e>]
@@ -418,8 +419,10 @@ See [Import from Artifactory](how-to/artifactory-import.md).
 
 ```text
 $ stashyard admin artifactory-import -h
+  -allow-internal-remotes
+    	also import remote repositories whose URL names or resolves to a loopback, private or link-local address
   -dry-run
-    	print the plan (create, update, unchanged, unmapped) and change nothing
+    	print the plan (create, unchanged, not imported) and change nothing
   -stashyard-token string
     	Stashyard API key of an admin (env: STASHYARD_TOKEN; default: saved by stashyard login)
   -stashyard-url string

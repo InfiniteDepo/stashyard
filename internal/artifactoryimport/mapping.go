@@ -3,10 +3,11 @@
 package artifactoryimport
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,8 +27,9 @@ const (
 	KindPermission = "permission"
 )
 
-// Note is a setting of an Artifactory object that the import does not carry over, and why. The reason quotes the
-// setting's value only for settings that cannot hold a secret (a password, token, key or certificate is never shown).
+// Note is a setting of an imported Artifactory object that the import does not carry over, and why. The reason
+// quotes the setting's value only for settings that cannot hold a secret (a password, token, key or certificate is
+// never shown).
 type Note struct {
 	Kind    string
 	Object  string // the Artifactory name
@@ -35,19 +37,21 @@ type Note struct {
 	Reason  string
 }
 
-// Unmapped is an Artifactory object the import cannot create at all.
-type Unmapped struct {
-	Kind   string
-	Object string
-	Reason string
+// Options change what an import accepts.
+type Options struct {
+	// AllowInternalRemotes imports remote repositories whose URL names or resolves to a loopback, private or
+	// link-local address. Without it they are not imported.
+	AllowInternalRemotes bool
+	// LookupHost resolves a remote's host name for that check; nil uses the system resolver.
+	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
-// wantRepo is a repository to create or update, with the fields the import manages.
+// wantRepo is a repository to create, with the fields the import sets.
 type wantRepo struct {
 	source string
 	r      repo.Repository
-	// managed are the fields Artifactory gave a value for, as JSON paths ("remote.timeout"); only they are compared
-	// and set on an existing repository.
+	// managed are the fields Artifactory gave a value for, as JSON paths ("remote.timeout"). An existing repository
+	// counts as already imported when they (and its format and kind) match.
 	managed []string
 }
 
@@ -56,10 +60,6 @@ type wantUser struct {
 	username string
 	email    string
 	admin    bool
-	// disabled is set for a user Artifactory has disabled (status "disabled"); the import disables such users but
-	// never enables one.
-	disabled bool
-	groups   []string // Artifactory group names
 }
 
 type wantGroup struct {
@@ -74,341 +74,44 @@ type wantTarget struct {
 	t      iam.Target
 }
 
-// Mapping is the Stashyard configuration an Artifactory snapshot maps to, and what does not map.
-type Mapping struct {
-	repos    []*wantRepo // locals and remotes, then virtuals in dependency order
-	users    []*wantUser
-	groups   []*wantGroup
-	targets  []*wantTarget
-	Unmapped []Unmapped
-	Notes    []Note
+// imported is a repository this import created or found already imported.
+type imported struct {
+	kind   repo.Kind
+	format string
 }
 
-// packageTypes maps Artifactory package types (lower case) to Stashyard formats.
-var packageTypes = map[string]string{
-	"alpine": "apk", "ansible": "ansible", "bazel": "bazel", "cargo": "cargo", "chef": "chef", "cocoapods": "cocoapods",
-	"composer": "composer", "conan": "conan", "conda": "conda", "cran": "cran", "debian": "apt", "docker": "docker",
-	"gems": "rubygems", "generic": "generic", "gitlfs": "gitlfs", "go": "go", "gradle": "maven", "helm": "helm",
-	"hex": "hex", "huggingfaceml": "huggingface", "maven": "maven", "npm": "npm", "nuget": "nuget", "oci": "docker",
-	"pub": "pub", "puppet": "puppet", "pypi": "pypi", "rpm": "rpm", "swift": "swift", "terraform": "terraform",
-	"vagrant": "vagrant", "yum": "rpm",
+// builder maps Artifactory objects and plans each one against what Stashyard has, in dependency order: users,
+// groups, repositories (virtual ones after their members), permission targets. What a later kind may name is only
+// what an earlier one imported: created now, or found already imported unchanged.
+type builder struct {
+	ctx  context.Context
+	plan *Plan
+	st   *state
+	opts Options
+
+	users  map[string]string // Artifactory name, lower case → Stashyard username, of imported users
+	groups map[string]string // Artifactory name → Stashyard name, of imported groups
+	repos  map[string]imported
+	// userGroups are the groups each Artifactory user (lower case) lists.
+	userGroups map[string][]string
 }
 
-// consumed are the keys mapped (or deliberately not reported) for each repository class.
-var (
-	commonConsumed = []string{"key", "rclass", "packageType", "description", "url", "includesPattern", "excludesPattern",
-		"repoLayoutRef"}
-	localConsumed   = []string{"handleReleases", "handleSnapshots"}
-	remoteConsumed  = []string{"offline", "socketTimeoutMillis", "retrievalCachePeriodSecs", "username", "password"}
-	virtualConsumed = []string{"repositories", "defaultDeploymentRepo"}
-)
-
-// informational are keys that describe an object rather than configure it; they are never reported.
-var informational = map[string]bool{
-	// users
-	"lastLoggedIn": true, "lastLoggedInMillis": true, "realm": true, "uri": true, "groups": true, "email": true,
-	"admin": true, "name": true, "internalPasswordDisabled": true, "offlineMode": true, "mfaStatus": true,
-	"status": true, "userNames": true, "lastLoggedInClientIp": true, "lastLoggedInClientIP": true,
-	// groups
-	"description": true, "external": true, "groupName": true,
+func (b *builder) note(kind, object, setting, reason string) {
+	b.plan.Notes = append(b.plan.Notes, Note{Kind: kind, Object: object, Setting: setting, Reason: reason})
 }
 
-// defaults are Artifactory's defaults for settings with a non-zero default: a setting at one of its defaults is not
-// reported. A setting not listed is reported when it is not empty, zero or false.
-var defaults = map[string][]any{
-	"checksumPolicyType":                   {"client-checksums"},
-	"snapshotVersionBehavior":              {"unique", "non-unique"},
-	"suppressPomConsistencyChecks":         {true, false},
-	"dockerApiVersion":                     {"V1", "V2"},
-	"blockPushingSchema1":                  {true, false},
-	"dockerTagRetention":                   {json.Number("1")},
-	"maxUniqueSnapshots":                   {json.Number("0")},
-	"propertySets":                         {"artifactory"},
-	"remoteRepoChecksumPolicyType":         {"generate-if-absent"},
-	"storeArtifactsLocally":                {true},
-	"listRemoteFolderItems":                {true, false},
-	"blockMismatchingMimeTypes":            {true},
-	"missedRetrievalCachePeriodSecs":       {json.Number("1800"), json.Number("7200")},
-	"metadataRetrievalTimeoutSecs":         {json.Number("60")},
-	"assumedOfflinePeriodSecs":             {json.Number("300")},
-	"enableTokenAuthentication":            {true, false},
-	"vcsType":                              {"GIT"},
-	"vcsGitProvider":                       {"GITHUB", "ARTIFACTORY"},
-	"vcsGitDownloadUrl":                    {""},
-	"bowerRegistryUrl":                     {"https://registry.bower.io"},
-	"pyPIRegistryUrl":                      {"https://pypi.org", "https://pypi.org/"},
-	"pyPIRepositorySuffix":                 {"simple"},
-	"composerRegistryUrl":                  {"https://packagist.org"},
-	"podsSpecsRepoUrl":                     {"https://github.com/CocoaPods/Specs"},
-	"nuget.feedContextPath":                {"api/v2"},
-	"nuget.downloadContextPath":            {"api/v2/package"},
-	"nuget.v3FeedUrl":                      {"https://api.nuget.org/v3/index.json"},
-	"virtualRetrievalCachePeriodSecs":      {json.Number("600"), json.Number("7200")},
-	"pomRepositoryReferencesCleanupPolicy": {"discard_active_reference"},
-	"externalDependenciesPatterns":         {"**"},
-	"profileUpdatable":                     {true},
-	"handleReleases":                       {true},
-	"handleSnapshots":                      {true},
-	"xrayIndex":                            {false},
+// notImported adds an object that is not imported, and why. name is the Stashyard name if there is one, else the
+// Artifactory name.
+func (b *builder) notImported(kind, name, source, reason string) {
+	it := item(kind, name, source)
+	it.Action, it.Detail = NotImported, reason
+	b.plan.Items = append(b.plan.Items, it)
 }
 
-// credentialLike reports whether a setting may hold a secret; its value is never shown.
-func credentialLike(key string) bool {
-	k := strings.ToLower(key)
-	for _, s := range []string{"password", "passphrase", "secret", "token", "credential", "apikey", "privatekey",
-		"keypair", "certificate", "auth", "username"} {
-		if strings.Contains(k, s) {
-			return true
-		}
-	}
-	return false
-}
-
-// leftovers reports the keys of obj not in consumed (or informational) whose value is not a default, as notes.
-func (m *Mapping) leftovers(kind, object string, obj map[string]any, consumed []string) {
-	var keys []string
-	for k := range obj {
-		if !slices.Contains(consumed, k) && !informational[k] {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		m.leftover(kind, object, k, obj[k])
-	}
-}
-
-func (m *Mapping) leftover(kind, object, key string, v any) {
-	if sub, ok := v.(map[string]any); ok {
-		keys := make([]string, 0, len(sub))
-		for k := range sub {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			m.leftover(kind, object, key+"."+k, sub[k])
-		}
-		return
-	}
-	if isDefault(key, v) {
-		return
-	}
-	reason := "no Stashyard equivalent"
-	if credentialLike(key) {
-		reason += " (value not shown)"
-	} else if s := showValue(v); s != "" {
-		reason = "no Stashyard equivalent (Artifactory: " + s + ")"
-	}
-	m.note(kind, object, key, reason)
-}
-
-func (m *Mapping) note(kind, object, setting, reason string) {
-	m.Notes = append(m.Notes, Note{Kind: kind, Object: object, Setting: setting, Reason: reason})
-}
-
-func (m *Mapping) unmapped(kind, object, reason string) {
-	m.Unmapped = append(m.Unmapped, Unmapped{Kind: kind, Object: object, Reason: reason})
-}
-
-// isDefault reports whether v is empty, zero, false, or one of key's defaults.
-func isDefault(key string, v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return true
-	case string:
-		if x == "" {
-			return true
-		}
-	case bool:
-		if !x {
-			return true
-		}
-	case json.Number:
-		if f, err := x.Float64(); err == nil && f == 0 {
-			return true
-		}
-	case []any:
-		rest := slices.DeleteFunc(slices.Clone(x), func(e any) bool { s, ok := e.(string); return ok && s == "" })
-		if len(rest) == 0 {
-			return true
-		}
-		for _, e := range rest {
-			if !slices.Contains(defaults[key], e) {
-				return false
-			}
-		}
-		return true
-	}
-	return slices.Contains(defaults[key], v)
-}
-
-// showValue renders a scalar or a short list of scalars for a note, or "" for anything else.
-func showValue(v any) string {
-	switch x := v.(type) {
-	case string:
-		if len(x) > 80 {
-			return strconv.Quote(x[:80] + "...")
-		}
-		return strconv.Quote(x)
-	case bool:
-		return strconv.FormatBool(x)
-	case json.Number:
-		return x.String()
-	case []any:
-		if len(x) > 10 {
-			return fmt.Sprintf("%d entries", len(x))
-		}
-		parts := make([]string, 0, len(x))
-		for _, e := range x {
-			s := showValue(e)
-			if s == "" {
-				return fmt.Sprintf("%d entries", len(x))
-			}
-			parts = append(parts, s)
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	}
-	return ""
-}
-
-func str(obj map[string]any, key string) string {
-	s, _ := obj[key].(string)
-	return s
-}
-
-func boolean(obj map[string]any, key string, def bool) bool {
-	b, ok := obj[key].(bool)
-	if !ok {
-		return def
-	}
-	return b
-}
-
-func number(obj map[string]any, key string) (int64, bool) {
-	n, ok := obj[key].(json.Number)
-	if !ok {
-		return 0, false
-	}
-	i, err := n.Int64()
-	return i, err == nil
-}
-
-func stringList(obj map[string]any, key string) []string {
-	var out []string
-	switch x := obj[key].(type) {
-	case []any:
-		for _, e := range x {
-			if s, ok := e.(string); ok && s != "" {
-				out = append(out, s)
-			}
-		}
-	case string:
-		for _, s := range strings.Split(x, ",") {
-			if s = strings.TrimSpace(s); s != "" {
-				out = append(out, s)
-			}
-		}
-	}
-	return out
-}
-
-var invalidNameChars = regexp.MustCompile(`[^a-z0-9._-]+`)
-
-// groupName turns an Artifactory group or permission target name into a Stashyard name: lower case, with runs of
-// other characters replaced by '-'. It returns "" if nothing is left.
-func groupName(s string) string {
-	n := invalidNameChars.ReplaceAllString(strings.ToLower(s), "-")
-	n = strings.TrimLeft(n, "._-")
-	n = strings.TrimRight(n, "-")
-	if len(n) > 128 {
-		n = strings.TrimRight(n[:128], "-")
-	}
-	return n
-}
-
-var usernameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._@+-]{0,255}$`)
-
-// Existing is a repository Stashyard has already.
-type Existing struct {
-	Format  string
-	Kind    repo.Kind
-	Replica bool
-}
-
-// Map maps an Artifactory snapshot to Stashyard objects. existing are the repositories Stashyard has already, by
-// name: virtual members and permission targets may name them too, and an Artifactory repository whose name one of
-// another format or kind (or a replica) has is not imported.
-func Map(snap *Snapshot, existing map[string]Existing) *Mapping {
-	m := &Mapping{}
-	for _, name := range snap.Missing {
-		kind, obj, _ := strings.Cut(name, "/")
-		m.unmapped(kind, obj, "listed by Artifactory but not found when read")
-	}
-	m.mapRepos(snap.Repositories, existing)
-	m.mapUsers(snap.Users)
-	m.mapGroups(snap.Groups)
-	m.mapTargets(snap.Permissions, existing)
-	return m
-}
-
-func (m *Mapping) mapRepos(items []map[string]any, existing map[string]Existing) {
-	byName := map[string]*wantRepo{}
-	var virtuals []map[string]any
-	for _, obj := range items {
-		key := str(obj, "key")
-		name := strings.ToLower(key)
-		rclass := strings.ToLower(str(obj, "rclass"))
-		pt := strings.ToLower(str(obj, "packageType"))
-		switch {
-		case rclass != "local" && rclass != "remote" && rclass != "virtual":
-			m.unmapped(KindRepository, key, fmt.Sprintf("%s repositories have no Stashyard equivalent", nonEmpty(rclass, "unknown")))
-			continue
-		case packageTypes[pt] == "":
-			m.unmapped(KindRepository, key, fmt.Sprintf("package type %q has no Stashyard format", pt))
-			continue
-		case !repo.ValidName(name) || name == repo.ReservedName:
-			m.unmapped(KindRepository, key, "the key is not a valid Stashyard repository name")
-			continue
-		case byName[name] != nil:
-			m.unmapped(KindRepository, key, fmt.Sprintf("its lower-case name %q is taken by %s", name, byName[name].source))
-			continue
-		}
-		if e, ok := existing[name]; ok {
-			if e.Format != packageTypes[pt] || string(e.Kind) != rclass {
-				m.unmapped(KindRepository, key, fmt.Sprintf("Stashyard has a %s %s repository of this name; Artifactory's is %s %s; left unchanged",
-					e.Format, e.Kind, packageTypes[pt], rclass))
-				continue
-			}
-			if e.Replica {
-				m.unmapped(KindRepository, key, "a replica in Stashyard (its home site defines it); left unchanged")
-				continue
-			}
-		}
-		w := &wantRepo{source: key, r: repo.Repository{Name: name, Format: packageTypes[pt], Kind: repo.Kind(rclass),
-			Description: str(obj, "description")}, managed: []string{"description"}}
-		if rclass == "virtual" {
-			byName[name] = w
-			virtuals = append(virtuals, obj)
-			continue
-		}
-		consumed := slices.Concat(commonConsumed)
-		switch rclass {
-		case "local":
-			consumed = append(consumed, localConsumed...)
-			m.mapLocal(w, obj, pt)
-		case "remote":
-			consumed = append(consumed, remoteConsumed...)
-			if !m.mapRemote(w, obj) {
-				continue
-			}
-		}
-		m.patterns(w, obj)
-		m.layout(w, obj)
-		m.leftovers(KindRepository, key, obj, consumed)
-		byName[name] = w
-		m.repos = append(m.repos, w)
-	}
-	m.mapVirtuals(virtuals, byName, existing)
+// add adds a planned item and reports whether the object is imported: created, or already in place.
+func (b *builder) add(it *Item) bool {
+	b.plan.Items = append(b.plan.Items, it)
+	return it.Action == Create || it.Action == Unchanged
 }
 
 func nonEmpty(s, def string) string {
@@ -418,7 +121,156 @@ func nonEmpty(s, def string) string {
 	return s
 }
 
-func (m *Mapping) mapLocal(w *wantRepo, obj map[string]any, pt string) {
+func (b *builder) mapUsers(items []map[string]any) {
+	seen := map[string]string{}
+	for _, obj := range items {
+		name := str(obj, "name")
+		u := strings.ToLower(name)
+		b.userGroups[u] = stringList(obj, "groups")
+		realm := str(obj, "realm")
+		status, hasStatus := obj["status"]
+		switch {
+		case u == "anonymous":
+			b.notImported(KindUser, name, "", "Artifactory's anonymous user; Stashyard gives anonymous access with a repository's anonymousRead")
+			continue
+		case !usernameRE.MatchString(u):
+			b.notImported(KindUser, name, "", "the name is not a valid Stashyard username")
+			continue
+		case seen[u] != "":
+			b.notImported(KindUser, u, name, fmt.Sprintf("its lower-case name is taken by %s", seen[u]))
+			continue
+		case realm != "" && !strings.EqualFold(realm, "internal"):
+			b.notImported(KindUser, u, name, fmt.Sprintf("will be created by SSO/LDAP at first sign-in (Artifactory realm %q)", realm))
+			continue
+		case hasStatus && status != "enabled":
+			// Stashyard creates users enabled; one Artifactory does not show as enabled is left out rather than
+			// enabled here.
+			b.notImported(KindUser, u, name, fmt.Sprintf("not enabled in Artifactory (status %s), so it is not created here",
+				nonEmpty(showValue(status), "unknown")))
+			continue
+		}
+		seen[u] = name
+		w := &wantUser{source: name, username: u, email: str(obj, "email"), admin: boolean(obj, "admin", false)}
+		b.leftovers(KindUser, name, obj, []string{"password"})
+		if str(obj, "password") != "" {
+			b.note(KindUser, name, "password", "passwords are not imported (value not shown)")
+		}
+		if b.add(planUser(w, b.st)) {
+			b.users[u] = u
+		}
+	}
+}
+
+func (b *builder) mapGroups(items []map[string]any) {
+	seen := map[string]string{}
+	for _, obj := range items {
+		src := str(obj, "name")
+		name := groupName(src)
+		switch {
+		case name == "" || name == "new":
+			b.notImported(KindGroup, src, "", "the name is not a valid Stashyard group name")
+			continue
+		case seen[name] != "":
+			b.notImported(KindGroup, name, src, fmt.Sprintf("its Stashyard name is taken by %s", seen[name]))
+			continue
+		}
+		seen[name] = src
+		w := &wantGroup{source: src, name: name, description: str(obj, "description"), members: []string{}}
+		candidates := map[string]string{} // lower case → as Artifactory wrote it
+		for _, un := range stringList(obj, "userNames") {
+			candidates[strings.ToLower(un)] = un
+		}
+		for u, gs := range b.userGroups {
+			if _, ok := candidates[u]; !ok && slices.Contains(gs, src) {
+				candidates[u] = u
+			}
+		}
+		var left []string
+		for u, as := range candidates {
+			if b.users[u] != "" {
+				w.members = append(w.members, b.users[u])
+			} else {
+				left = append(left, strconv.Quote(as))
+			}
+		}
+		sort.Strings(w.members)
+		if len(left) > 0 {
+			sort.Strings(left)
+			b.note(KindGroup, src, "members", fmt.Sprintf("%s not imported, so left out", strings.Join(left, ", ")))
+		}
+		if boolean(obj, "autoJoin", false) {
+			b.note(KindGroup, src, "autoJoin", "new users are not added to groups automatically; a grant to everyone gives every signed-in user access")
+		}
+		if boolean(obj, "adminPrivileges", false) {
+			b.note(KindGroup, src, "adminPrivileges", "Stashyard groups cannot make their members admins; make the users admins instead")
+		}
+		if realm := str(obj, "realm"); realm != "" && realm != "internal" {
+			b.note(KindGroup, src, "realm", fmt.Sprintf("an Artifactory %s group; map it to the identity provider's group with externalNames", realm))
+		}
+		b.leftovers(KindGroup, src, obj, []string{"autoJoin", "adminPrivileges", "realmAttributes"})
+		if b.add(planGroup(w, b.st)) {
+			b.groups[src] = name
+		}
+	}
+}
+
+func (b *builder) mapRepos(items []map[string]any) {
+	taken := map[string]string{}
+	var virtuals []*wantRepo
+	objs := map[*wantRepo]map[string]any{}
+	for _, obj := range items {
+		key := str(obj, "key")
+		name := strings.ToLower(key)
+		rclass := strings.ToLower(str(obj, "rclass"))
+		pt := strings.ToLower(str(obj, "packageType"))
+		switch {
+		case rclass != "local" && rclass != "remote" && rclass != "virtual":
+			b.notImported(KindRepository, key, "", fmt.Sprintf("%s repositories have no Stashyard equivalent", nonEmpty(rclass, "unknown")))
+			continue
+		case packageTypes[pt] == "":
+			b.notImported(KindRepository, key, "", fmt.Sprintf("package type %q has no Stashyard format", pt))
+			continue
+		case !repo.ValidName(name) || name == repo.ReservedName:
+			b.notImported(KindRepository, key, "", "the key is not a valid Stashyard repository name")
+			continue
+		case taken[name] != "":
+			b.notImported(KindRepository, name, key, fmt.Sprintf("its lower-case name is taken by %s", taken[name]))
+			continue
+		}
+		taken[name] = key
+		w := &wantRepo{source: key, r: repo.Repository{Name: name, Format: packageTypes[pt], Kind: repo.Kind(rclass),
+			Description: str(obj, "description")}, managed: []string{"description"}}
+		if rclass == "virtual" {
+			virtuals = append(virtuals, w)
+			objs[w] = obj
+			continue
+		}
+		consumed := slices.Clone(commonConsumed)
+		switch rclass {
+		case "local":
+			consumed = append(consumed, localConsumed...)
+			b.mapLocal(w, obj, pt)
+		case "remote":
+			consumed = append(consumed, remoteConsumed...)
+			if reason := b.mapRemote(w, obj); reason != "" {
+				b.notImported(KindRepository, name, key, reason)
+				continue
+			}
+		}
+		if reason := b.patterns(w, obj); reason != "" {
+			b.notImported(KindRepository, name, key, reason)
+			continue
+		}
+		b.layout(w, obj)
+		b.leftovers(KindRepository, key, obj, consumed)
+		if b.add(planRepo(w, b.st)) {
+			b.repos[name] = imported{kind: w.r.Kind, format: w.r.Format}
+		}
+	}
+	b.mapVirtuals(virtuals, objs)
+}
+
+func (b *builder) mapLocal(w *wantRepo, obj map[string]any, pt string) {
 	w.r.Local = &repo.LocalConfig{}
 	releases, snapshots := boolean(obj, "handleReleases", true), boolean(obj, "handleSnapshots", true)
 	_, hasR := obj["handleReleases"]
@@ -431,26 +283,81 @@ func (m *Mapping) mapLocal(w *wantRepo, obj map[string]any, pt string) {
 		case snapshots && !releases:
 			w.r.Local.VersionPolicy = "snapshots"
 		case !releases && !snapshots:
-			m.note(KindRepository, w.source, "handleReleases", "accepts neither releases nor snapshots; imported accepting both")
+			b.note(KindRepository, w.source, "handleReleases", "accepts neither releases nor snapshots; imported accepting both")
 		}
 		return
 	}
 	if !releases || !snapshots {
-		m.note(KindRepository, w.source, "handleReleases/handleSnapshots", fmt.Sprintf("a version policy applies to Maven repositories only, not %s", pt))
+		b.note(KindRepository, w.source, "handleReleases/handleSnapshots", fmt.Sprintf("a version policy applies to Maven repositories only, not %s", pt))
 	}
 }
 
-// mapRemote maps a remote's settings; false if it cannot be imported.
-func (m *Mapping) mapRemote(w *wantRepo, obj map[string]any) bool {
-	raw := str(obj, "url")
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		m.unmapped(KindRepository, w.source, "its remote URL is not an absolute http or https URL")
+// refused are ranges besides loopback, private and link-local that reach no public host (as internal/remote
+// refuses them): shared address space, "this network", benchmarking, class E, and the IPv6 ranges embedding IPv4.
+var refused = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2001::/32")}
+
+func public(a netip.Addr) bool {
+	a = a.Unmap()
+	if !a.IsValid() || a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsUnspecified() || a.IsMulticast() {
 		return false
+	}
+	for _, p := range refused {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// internalReason says why a remote's host is not imported without AllowInternalRemotes, or "".
+func (b *builder) internalReason(host string) string {
+	const suffix = "; pass -allow-internal-remotes to import it"
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return "its URL names this machine (localhost)" + suffix
+	}
+	var addrs []netip.Addr
+	if a, err := netip.ParseAddr(h); err == nil {
+		addrs = []netip.Addr{a}
+	} else {
+		lookup := b.opts.LookupHost
+		if lookup == nil {
+			lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+				return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			}
+		}
+		ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
+		addrs, err = lookup(ctx, h)
+		cancel()
+		if err != nil || len(addrs) == 0 {
+			return "its host could not be resolved to check that it is not an internal address" + suffix
+		}
+	}
+	for _, a := range addrs {
+		if !public(a) {
+			return "its URL names or resolves to a loopback, private or link-local address" + suffix
+		}
+	}
+	return ""
+}
+
+// mapRemote maps a remote's settings; a reason if it cannot be imported.
+func (b *builder) mapRemote(w *wantRepo, obj map[string]any) string {
+	u, err := url.Parse(str(obj, "url"))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "its remote URL is not an absolute http or https URL"
+	}
+	if !b.opts.AllowInternalRemotes {
+		if reason := b.internalReason(u.Hostname()); reason != "" {
+			return reason
+		}
 	}
 	if u.User != nil {
 		u.User = nil
-		m.note(KindRepository, w.source, "url", "credentials in the URL are not imported (value not shown); set remote.username and remote.password in Stashyard")
+		b.note(KindRepository, w.source, "url", "credentials in the URL are not imported (value not shown); set remote.username and remote.password in Stashyard")
 	}
 	rc := &repo.RemoteConfig{URL: u.String(), Offline: boolean(obj, "offline", false)}
 	w.managed = append(w.managed, "remote.url", "remote.offline")
@@ -463,41 +370,36 @@ func (m *Mapping) mapRemote(w *wantRepo, obj map[string]any) bool {
 		w.managed = append(w.managed, "remote.metadataTTL")
 	}
 	if str(obj, "username") != "" || str(obj, "password") != "" {
-		m.note(KindRepository, w.source, "username/password",
+		b.note(KindRepository, w.source, "username/password",
 			"remote credentials are not imported (value not shown); set remote.username and remote.password in Stashyard")
 	}
 	w.r.Remote = rc
-	return true
+	return ""
 }
 
-// patterns maps includesPattern and excludesPattern: a remote's become remote.include and remote.exclude; local and
+// patterns maps includesPattern and excludesPattern: a remote's become remote.include and remote.exclude, and a
+// pattern Stashyard cannot express means the remote is not imported (dropping it would fetch more); local and
 // virtual repositories have no such setting.
-func (m *Mapping) patterns(w *wantRepo, obj map[string]any) {
+func (b *builder) patterns(w *wantRepo, obj map[string]any) string {
 	inc := slices.DeleteFunc(stringList(obj, "includesPattern"), func(s string) bool { return s == "**/*" || s == "**" })
 	exc := stringList(obj, "excludesPattern")
 	if w.r.Kind != repo.Remote {
 		if len(inc) > 0 {
-			m.note(KindRepository, w.source, "includesPattern", "include patterns apply to remote repositories only in Stashyard (Artifactory: "+showValue(toAny(inc))+")")
+			b.note(KindRepository, w.source, "includesPattern", "include patterns apply to remote repositories only in Stashyard (Artifactory: "+showValue(toAny(inc))+")")
 		}
 		if len(exc) > 0 {
-			m.note(KindRepository, w.source, "excludesPattern", "exclude patterns apply to remote repositories only in Stashyard (Artifactory: "+showValue(toAny(exc))+")")
+			b.note(KindRepository, w.source, "excludesPattern", "exclude patterns apply to remote repositories only in Stashyard (Artifactory: "+showValue(toAny(exc))+")")
 		}
-		return
+		return ""
 	}
-	valid := func(setting string, ps []string) []string {
-		var out []string
-		for _, p := range ps {
-			if pathmatch.Validate(p) != nil {
-				m.note(KindRepository, w.source, setting, "pattern "+strconv.Quote(p)+" is not a Stashyard path pattern")
-				continue
-			}
-			out = append(out, p)
+	for _, p := range slices.Concat(inc, exc) {
+		if pathmatch.Validate(p) != nil {
+			return "its pattern " + strconv.Quote(p) + " is not a Stashyard path pattern"
 		}
-		return out
 	}
-	w.r.Remote.Include = valid("includesPattern", inc)
-	w.r.Remote.Exclude = valid("excludesPattern", exc)
+	w.r.Remote.Include, w.r.Remote.Exclude = inc, exc
 	w.managed = append(w.managed, "remote.include", "remote.exclude")
+	return ""
 }
 
 func toAny(ss []string) []any {
@@ -510,25 +412,19 @@ func toAny(ss []string) []any {
 
 // layout reports a custom repository layout: Stashyard formats have fixed layouts. Artifactory's own layouts end in
 // -default (maven-2-default, npm-default, simple-default).
-func (m *Mapping) layout(w *wantRepo, obj map[string]any) {
+func (b *builder) layout(w *wantRepo, obj map[string]any) {
 	if l := str(obj, "repoLayoutRef"); l != "" && !strings.HasSuffix(l, "-default") {
-		m.note(KindRepository, w.source, "repoLayoutRef", "custom layouts have no Stashyard equivalent (Artifactory: "+strconv.Quote(l)+")")
+		b.note(KindRepository, w.source, "repoLayoutRef", "custom layouts have no Stashyard equivalent (Artifactory: "+strconv.Quote(l)+")")
 	}
 }
 
-// mapVirtuals maps virtual repositories, in an order where each comes after the virtual repositories it contains. A
-// member that would make a cycle is left out (and noted).
-func (m *Mapping) mapVirtuals(items []map[string]any, byName map[string]*wantRepo, existing map[string]Existing) {
-	pending := map[string]map[string]any{}
-	for _, obj := range items {
-		pending[strings.ToLower(str(obj, "key"))] = obj
-	}
-	formatOf := func(name string) (string, bool) {
-		if w := byName[name]; w != nil {
-			return w.r.Format, true
-		}
-		e, ok := existing[name]
-		return e.Format, ok
+// mapVirtuals maps and plans virtual repositories, each after the virtual repositories it contains. Members are
+// only repositories this import created or found already imported; others, and members that would make a cycle,
+// are left out (and noted).
+func (b *builder) mapVirtuals(ws []*wantRepo, objs map[*wantRepo]map[string]any) {
+	pending := map[string]*wantRepo{}
+	for _, w := range ws {
+		pending[w.r.Name] = w
 	}
 	const (
 		visiting = 1
@@ -537,10 +433,9 @@ func (m *Mapping) mapVirtuals(items []map[string]any, byName map[string]*wantRep
 	state := map[string]int{}
 	var visit func(name string) bool
 	visit = func(name string) bool {
-		obj, isVirtual := pending[name]
+		w, isVirtual := pending[name]
 		if !isVirtual {
-			_, ok := formatOf(name)
-			return ok
+			return true
 		}
 		switch state[name] {
 		case visiting:
@@ -549,22 +444,22 @@ func (m *Mapping) mapVirtuals(items []map[string]any, byName map[string]*wantRep
 			return true
 		}
 		state[name] = visiting
-		w := byName[name]
-		key := w.source
+		defer func() { state[name] = visited }()
+		obj := objs[w]
 		members := []string{}
 		for _, mk := range stringList(obj, "repositories") {
 			mn := strings.ToLower(mk)
-			if _, ok := pending[mn]; ok && !visit(mn) {
-				m.note(KindRepository, key, "repositories", fmt.Sprintf("member %q would make a cycle of virtual repositories, so it is left out", mk))
+			if !visit(mn) {
+				b.note(KindRepository, w.source, "repositories", fmt.Sprintf("member %q would make a cycle of virtual repositories, so it is left out", mk))
 				continue
 			}
-			f, ok := formatOf(mn)
+			m, ok := b.repos[mn]
 			switch {
 			case !ok:
-				m.note(KindRepository, key, "repositories", fmt.Sprintf("member %q is not imported, so it is left out", mk))
+				b.note(KindRepository, w.source, "repositories", fmt.Sprintf("member %q is not imported, so it is left out", mk))
 				continue
-			case f != w.r.Format:
-				m.note(KindRepository, key, "repositories", fmt.Sprintf("member %q is a %s repository; Stashyard members share the virtual repository's format (%s)", mk, f, w.r.Format))
+			case m.format != w.r.Format:
+				b.note(KindRepository, w.source, "repositories", fmt.Sprintf("member %q is a %s repository; Stashyard members share the virtual repository's format (%s)", mk, m.format, w.r.Format))
 				continue
 			case mn == name || slices.Contains(members, mn):
 				continue
@@ -575,17 +470,18 @@ func (m *Mapping) mapVirtuals(items []map[string]any, byName map[string]*wantRep
 		w.managed = append(w.managed, "virtual.members", "virtual.defaultDeploy")
 		if d := str(obj, "defaultDeploymentRepo"); d != "" {
 			dn := strings.ToLower(d)
-			if dw := byName[dn]; dw != nil && dw.r.Kind == repo.Local && slices.Contains(members, dn) {
+			if b.repos[dn].kind == repo.Local && slices.Contains(members, dn) {
 				w.r.Virtual.DefaultDeploy = dn
 			} else {
-				m.note(KindRepository, key, "defaultDeploymentRepo", fmt.Sprintf("%q is not an imported local member, so the virtual repository is read-only", d))
+				b.note(KindRepository, w.source, "defaultDeploymentRepo", fmt.Sprintf("%q is not an imported local member, so the virtual repository is read-only", d))
 			}
 		}
-		m.patterns(w, obj)
-		m.layout(w, obj)
-		m.leftovers(KindRepository, key, obj, slices.Concat(commonConsumed, virtualConsumed))
-		m.repos = append(m.repos, w)
-		state[name] = visited
+		_ = b.patterns(w, obj) // notes only: virtual repositories have no patterns
+		b.layout(w, obj)
+		b.leftovers(KindRepository, w.source, obj, slices.Concat(commonConsumed, virtualConsumed))
+		if b.add(planRepo(w, b.st)) {
+			b.repos[name] = imported{kind: repo.Virtual, format: w.r.Format}
+		}
 		return true
 	}
 	names := make([]string, 0, len(pending))
@@ -598,229 +494,166 @@ func (m *Mapping) mapVirtuals(items []map[string]any, byName map[string]*wantRep
 	}
 }
 
-func (m *Mapping) mapUsers(items []map[string]any) {
-	seen := map[string]string{}
-	for _, obj := range items {
-		name := str(obj, "name")
-		u := strings.ToLower(name)
-		switch {
-		case u == "anonymous":
-			m.unmapped(KindUser, name, "Artifactory's anonymous user; Stashyard gives anonymous access with a repository's anonymousRead")
-			continue
-		case !usernameRE.MatchString(u):
-			m.unmapped(KindUser, name, "the name is not a valid Stashyard username")
-			continue
-		case seen[u] != "":
-			m.unmapped(KindUser, name, fmt.Sprintf("its lower-case name %q is taken by %s", u, seen[u]))
-			continue
-		}
-		seen[u] = name
-		w := &wantUser{source: name, username: u, email: str(obj, "email"), admin: boolean(obj, "admin", false),
-			groups: stringList(obj, "groups"), disabled: strings.EqualFold(str(obj, "status"), "disabled")}
-		if realm := str(obj, "realm"); realm != "" && realm != "internal" {
-			m.note(KindUser, name, "realm", fmt.Sprintf("an Artifactory %s user; imported as a local user without a password, to sign in through single sign-on or after a password reset", realm))
-		}
-		m.leftovers(KindUser, name, obj, []string{"password"})
-		if str(obj, "password") != "" {
-			m.note(KindUser, name, "password", "passwords are not imported (value not shown)")
-		}
-		m.users = append(m.users, w)
-	}
-}
-
-func (m *Mapping) mapGroups(items []map[string]any) {
-	seen := map[string]string{}
-	users := map[string]string{} // Artifactory name → Stashyard username
-	for _, u := range m.users {
-		users[u.source] = u.username
-		users[strings.ToLower(u.source)] = u.username
-	}
-	for _, obj := range items {
-		src := str(obj, "name")
-		name := groupName(src)
-		switch {
-		case name == "" || name == "new":
-			m.unmapped(KindGroup, src, "the name is not a valid Stashyard group name")
-			continue
-		case seen[name] != "":
-			m.unmapped(KindGroup, src, fmt.Sprintf("its Stashyard name %q is taken by %s", name, seen[name]))
-			continue
-		}
-		seen[name] = src
-		w := &wantGroup{source: src, name: name, description: str(obj, "description")}
-		members := map[string]bool{}
-		for _, un := range stringList(obj, "userNames") {
-			if u := users[un]; u != "" {
-				members[u] = true
-			} else if users[strings.ToLower(un)] != "" {
-				members[users[strings.ToLower(un)]] = true
-			}
-		}
-		for _, u := range m.users {
-			if slices.Contains(u.groups, src) {
-				members[u.username] = true
-			}
-		}
-		for u := range members {
-			w.members = append(w.members, u)
-		}
-		sort.Strings(w.members)
-		if boolean(obj, "autoJoin", false) {
-			m.note(KindGroup, src, "autoJoin", "new users are not added to groups automatically; a grant to everyone gives every signed-in user access")
-		}
-		if boolean(obj, "adminPrivileges", false) {
-			m.note(KindGroup, src, "adminPrivileges", "Stashyard groups cannot make their members admins; make the users admins instead")
-		}
-		if realm := str(obj, "realm"); realm != "" && realm != "internal" {
-			m.note(KindGroup, src, "realm", fmt.Sprintf("an Artifactory %s group; map it to the identity provider's group with externalNames", realm))
-		}
-		m.leftovers(KindGroup, src, obj, []string{"autoJoin", "adminPrivileges", "realmAttributes"})
-		m.groups = append(m.groups, w)
-	}
-}
-
 // Artifactory permission actions and their Stashyard equivalents.
 var actionMap = map[string]iam.Action{
 	"read": iam.Read, "write": iam.Deploy, "deploy": iam.Deploy, "annotate": iam.Annotate, "delete": iam.Delete,
 	"manage": iam.Manage,
 }
 
-func (m *Mapping) mapTargets(items []map[string]any, existing map[string]Existing) {
-	users := map[string]string{}
-	for _, u := range m.users {
-		users[strings.ToLower(u.source)] = u.username
-	}
-	groups := map[string]string{}
-	for _, g := range m.groups {
-		groups[g.source] = g.name
-	}
-	repos := map[string]*wantRepo{}
-	for _, w := range m.repos {
-		repos[w.r.Name] = w
-	}
+func (b *builder) mapTargets(items []map[string]any) {
 	seen := map[string]string{}
 	for _, obj := range items {
 		src := str(obj, "name")
 		name := groupName(src)
 		if name == "" || name == "new" {
-			m.unmapped(KindPermission, src, "the name is not a valid Stashyard permission target name")
+			b.notImported(KindPermission, src, "", "the name is not a valid Stashyard permission target name")
 			continue
 		}
-		var parts []*wantTarget
-		section, _ := obj["repo"].(map[string]any)
-		var repoTarget *wantTarget
-		if section != nil {
-			t := iam.Target{Name: name}
-			for _, rk := range stringList(section, "repositories") {
-				switch strings.ToUpper(rk) {
-				case "ANY":
-					t.Repositories = append(t.Repositories, "*")
-				case "ANY LOCAL", "ANY REMOTE":
-					kind := repo.Local
-					if strings.EqualFold(rk, "ANY REMOTE") {
-						kind = repo.Remote
-					}
-					for _, w := range m.repos {
-						if w.r.Kind == kind {
-							t.Repositories = append(t.Repositories, w.r.Name)
-						}
-					}
-					m.note(KindPermission, src, "repo.repositories", fmt.Sprintf("%q is expanded to the imported %s repositories; ones created later are not covered", rk, kind))
-				default:
-					rn := strings.ToLower(rk)
-					if _, ok := existing[rn]; repos[rn] == nil && !ok {
-						m.note(KindPermission, src, "repo.repositories", fmt.Sprintf("repository %q is not imported, so it is left out", rk))
-						continue
-					}
-					t.Repositories = append(t.Repositories, rn)
-				}
-			}
-			for _, p := range stringList(section, "include-patterns") {
-				if p == "**" || p == "**/*" {
-					t.Paths = nil
-					break
-				}
-				if pathmatch.Validate(p) != nil {
-					m.note(KindPermission, src, "repo.include-patterns", "pattern "+strconv.Quote(p)+" is not a Stashyard path pattern")
-					continue
-				}
-				t.Paths = append(t.Paths, p)
-			}
-			if ex := stringList(section, "exclude-patterns"); len(ex) > 0 {
-				m.note(KindPermission, src, "repo.exclude-patterns", "permission targets have no exclude patterns in Stashyard (Artifactory: "+showValue(toAny(ex))+")")
-			}
-			t.Grants = m.grants(src, "repo", section, users, groups)
-			if len(t.Repositories) > 0 {
-				repoTarget = &wantTarget{source: src, t: t}
-				parts = append(parts, repoTarget)
-			} else {
-				m.note(KindPermission, src, "repo", "no repository of it is imported")
-			}
-		}
-		if section, _ := obj["build"].(map[string]any); section != nil {
-			var builds []string
-			for _, p := range stringList(section, "include-patterns") {
-				b := strings.TrimSuffix(p, "/**")
-				if p == "**" || p == "**/*" {
-					b = "**"
-				}
-				if strings.Contains(b, "/") {
-					m.note(KindPermission, src, "build.include-patterns", "pattern "+strconv.Quote(p)+" does not name builds")
-					continue
-				}
-				builds = append(builds, b)
-			}
-			if len(builds) == 0 && len(stringList(section, "include-patterns")) == 0 {
-				builds = []string{"**"}
-			}
-			if ex := stringList(section, "exclude-patterns"); len(ex) > 0 {
-				m.note(KindPermission, src, "build.exclude-patterns", "permission targets have no exclude patterns in Stashyard (Artifactory: "+showValue(toAny(ex))+")")
-			}
-			grants := m.grants(src, "build", section, users, groups)
-			switch {
-			case len(builds) == 0:
-			case repoTarget != nil && sameGrants(repoTarget.t.Grants, grants):
-				repoTarget.t.Builds = builds
-			default:
-				bn := name
-				if repoTarget != nil {
-					bn = name + "-builds"
-					m.note(KindPermission, src, "build", fmt.Sprintf("its build grants differ from its repository grants, so they are imported as the permission target %q", bn))
-				}
-				parts = append(parts, &wantTarget{source: src, t: iam.Target{Name: bn, Builds: builds, Grants: grants}})
-			}
-		}
-		if rb, _ := obj["releaseBundle"].(map[string]any); rb != nil && len(stringList(rb, "repositories")) > 0 {
-			m.note(KindPermission, src, "releaseBundle", "release bundles have no Stashyard equivalent")
-		}
-		var keys []string
-		for k := range obj {
-			if k != "name" && k != "repo" && k != "build" && k != "releaseBundle" && k != "uri" {
-				keys = append(keys, k)
-			}
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			m.leftover(KindPermission, src, k, obj[k])
-		}
-		if len(parts) == 0 {
-			m.unmapped(KindPermission, src, "nothing in it maps to Stashyard repositories or builds")
+		parts, reason := b.mapTarget(src, name, obj)
+		if reason != "" {
+			b.notImported(KindPermission, name, src, reason)
 			continue
 		}
 		for _, p := range parts {
 			if seen[p.t.Name] != "" {
-				m.unmapped(KindPermission, src, fmt.Sprintf("its Stashyard name %q is taken by %s", p.t.Name, seen[p.t.Name]))
+				b.notImported(KindPermission, p.t.Name, src, fmt.Sprintf("its Stashyard name is taken by %s", seen[p.t.Name]))
 				continue
 			}
 			seen[p.t.Name] = src
 			normalize(&p.t)
-			m.targets = append(m.targets, p)
+			b.add(planTarget(p, b.st))
 		}
 	}
 }
 
-// grants maps a section's actions.users and actions.groups.
-func (m *Mapping) grants(src, section string, obj map[string]any, users, groups map[string]string) []iam.Grant {
+// sectionPatterns reads the include patterns of a permission target's section (repo or build), refusing what would
+// grant more than Artifactory does: any exclude pattern, no include pattern, one that does not translate. An empty
+// result means everything.
+func sectionPatterns(section string, obj map[string]any, translate func(string) (string, bool)) ([]string, string) {
+	if ex := stringList(obj, "exclude-patterns"); len(ex) > 0 {
+		return nil, fmt.Sprintf("its %s section has exclude patterns (%s), which Stashyard permission targets cannot express", section, showValue(toAny(ex)))
+	}
+	inc := stringList(obj, "include-patterns")
+	if len(inc) == 0 {
+		return nil, fmt.Sprintf("its %s section has no include patterns", section)
+	}
+	var out []string
+	for _, p := range inc {
+		t, ok := translate(p)
+		if !ok {
+			return nil, fmt.Sprintf("its %s include pattern %q has no Stashyard equivalent", section, p)
+		}
+		if t == "" {
+			return []string{}, ""
+		}
+		out = append(out, t)
+	}
+	return out, ""
+}
+
+var anyKinds = map[string][]repo.Kind{"": {repo.Local, repo.Remote}, "LOCAL": {repo.Local}, "REMOTE": {repo.Remote}}
+
+// mapTarget maps one permission target: one Stashyard target, or two when its build grants differ from its
+// repository grants. A reason means it is not imported.
+func (b *builder) mapTarget(src, name string, obj map[string]any) ([]*wantTarget, string) {
+	var parts []*wantTarget
+	var repoTarget *wantTarget
+	if section, _ := obj["repo"].(map[string]any); section != nil && (len(stringList(section, "repositories")) > 0 || section["actions"] != nil) {
+		paths, reason := sectionPatterns("repo", section, func(p string) (string, bool) {
+			if p == "**" || p == "**/*" {
+				return "", true
+			}
+			return p, pathmatch.Validate(p) == nil
+		})
+		if reason != "" {
+			return nil, reason
+		}
+		t := iam.Target{Name: name, Paths: paths}
+		for _, rk := range stringList(section, "repositories") {
+			up := strings.Join(strings.Fields(strings.ToUpper(rk)), " ")
+			if first, rest, _ := strings.Cut(up, " "); first == "ANY" || first == "ALL" {
+				kinds, ok := anyKinds[rest]
+				if !ok {
+					return nil, fmt.Sprintf("its repository %q has no Stashyard equivalent", rk)
+				}
+				var names []string
+				for rn, r := range b.repos {
+					if slices.Contains(kinds, r.kind) {
+						names = append(names, rn)
+					}
+				}
+				sort.Strings(names)
+				t.Repositories = append(t.Repositories, names...)
+				b.note(KindPermission, src, "repo.repositories", fmt.Sprintf("%q is expanded to the %d %s repositories this import created or found already imported; repositories created later are not covered",
+					rk, len(names), map[string]string{"": "local and remote", "LOCAL": "local", "REMOTE": "remote"}[rest]))
+				continue
+			}
+			rn := strings.ToLower(rk)
+			if r, ok := b.repos[rn]; ok && r.kind != repo.Virtual {
+				t.Repositories = append(t.Repositories, rn)
+				continue
+			}
+			if b.st.repos[rn] != nil {
+				return nil, fmt.Sprintf("it names repository %q, which Stashyard has but this import did not create", rk)
+			}
+			return nil, fmt.Sprintf("it names repository %q, which is not imported", rk)
+		}
+		if len(t.Repositories) == 0 {
+			return nil, "none of its repositories is imported"
+		}
+		t.Grants = b.grants(src, "repo", section)
+		repoTarget = &wantTarget{source: src, t: t}
+		parts = append(parts, repoTarget)
+	}
+	if section, _ := obj["build"].(map[string]any); section != nil && section["actions"] != nil {
+		builds, reason := sectionPatterns("build", section, func(p string) (string, bool) {
+			if p == "**" || p == "**/*" {
+				return "**", true
+			}
+			n := strings.TrimSuffix(p, "/**")
+			return n, n != "" && !strings.Contains(n, "/") && !strings.Contains(n, "**")
+		})
+		if reason != "" {
+			return nil, reason
+		}
+		if len(builds) == 0 {
+			builds = []string{"**"}
+		}
+		grants := b.grants(src, "build", section)
+		if repoTarget != nil && sameGrants(repoTarget.t.Grants, grants) {
+			repoTarget.t.Builds = builds
+		} else {
+			bn := name
+			if repoTarget != nil {
+				bn = name + "-builds"
+				b.note(KindPermission, src, "build", fmt.Sprintf("its build grants differ from its repository grants, so they are imported as the permission target %q", bn))
+			}
+			parts = append(parts, &wantTarget{source: src, t: iam.Target{Name: bn, Builds: builds, Grants: grants}})
+		}
+	}
+	if rb, _ := obj["releaseBundle"].(map[string]any); rb != nil && len(stringList(rb, "repositories")) > 0 {
+		b.note(KindPermission, src, "releaseBundle", "release bundles have no Stashyard equivalent")
+	}
+	var keys []string
+	for k := range obj {
+		if k != "name" && k != "repo" && k != "build" && k != "releaseBundle" && k != "uri" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		b.leftover(KindPermission, src, k, obj[k])
+	}
+	if len(parts) == 0 {
+		return nil, "nothing in it maps to Stashyard repositories or builds"
+	}
+	return parts, ""
+}
+
+// grants maps a section's actions.users and actions.groups. Grants to users and groups this import did not create
+// (or find already imported) are left out, which grants less. Where Stashyard's actions imply more than Artifactory
+// listed (manage implies every action, every action implies read), a note says so.
+func (b *builder) grants(src, section string, obj map[string]any) []iam.Grant {
 	actions, _ := obj["actions"].(map[string]any)
 	var out []iam.Grant
 	add := func(who string, isGroup bool, raw any) {
@@ -833,7 +666,7 @@ func (m *Mapping) grants(src, section string, obj map[string]any, users, groups 
 					acts = append(acts, act)
 				}
 			} else if s != "" {
-				m.note(KindPermission, src, section+".actions", fmt.Sprintf("action %q of %s has no Stashyard equivalent", s, who))
+				b.note(KindPermission, src, section+".actions", fmt.Sprintf("action %q of %s has no Stashyard equivalent, so it is left out", s, who))
 			}
 		}
 		if len(acts) == 0 {
@@ -841,21 +674,36 @@ func (m *Mapping) grants(src, section string, obj map[string]any, users, groups 
 		}
 		g := iam.Grant{Actions: acts}
 		if isGroup {
-			if groups[who] == "" {
-				m.note(KindPermission, src, section+".actions.groups", fmt.Sprintf("group %q is not imported, so its grant is left out", who))
+			if b.groups[who] == "" {
+				b.note(KindPermission, src, section+".actions.groups", fmt.Sprintf("group %q is not imported, so its grant is left out", who))
 				return
 			}
-			g.Group = groups[who]
+			g.Group = b.groups[who]
 		} else {
+			u := b.users[strings.ToLower(who)]
 			switch {
 			case strings.EqualFold(who, "anonymous"):
-				m.note(KindPermission, src, section+".actions.users", "grants to anonymous are not imported; use the repositories' anonymousRead")
+				b.note(KindPermission, src, section+".actions.users", "grants to anonymous are not imported; use the repositories' anonymousRead")
 				return
-			case users[strings.ToLower(who)] == "":
-				m.note(KindPermission, src, section+".actions.users", fmt.Sprintf("user %q is not imported, so their grant is left out", who))
+			case u == "":
+				b.note(KindPermission, src, section+".actions.users", fmt.Sprintf("user %q is not imported, so their grant is left out", who))
 				return
 			}
-			g.User = users[strings.ToLower(who)]
+			g.User = u
+		}
+		implied := []iam.Action{iam.Read}
+		if slices.Contains(acts, iam.Manage) {
+			implied = iam.Actions
+		}
+		var extra []string
+		for _, a := range implied {
+			if !slices.Contains(acts, a) {
+				extra = append(extra, string(a))
+			}
+		}
+		if len(extra) > 0 {
+			b.note(KindPermission, src, section+".actions", fmt.Sprintf("in Stashyard the grant to %s also allows %s, which Artifactory did not list (manage implies every action; every action implies read)",
+				who, strings.Join(extra, ", ")))
 		}
 		out = append(out, g)
 	}
@@ -871,61 +719,4 @@ func (m *Mapping) grants(src, section string, obj map[string]any, users, groups 
 		}
 	}
 	return out
-}
-
-// normalize sorts a target's lists so that targets compare equal whatever order they were written in.
-func normalize(t *iam.Target) {
-	if t.Repositories == nil {
-		t.Repositories = []string{}
-	}
-	if t.Paths == nil {
-		t.Paths = []string{}
-	}
-	if t.Builds == nil {
-		t.Builds = []string{}
-	}
-	if t.Grants == nil {
-		t.Grants = []iam.Grant{}
-	}
-	t.Repositories = sortedUnique(t.Repositories)
-	t.Paths = sortedUnique(t.Paths)
-	t.Builds = sortedUnique(t.Builds)
-	for i := range t.Grants {
-		g := &t.Grants[i]
-		g.User = strings.ToLower(g.User)
-		slices.SortFunc(g.Actions, func(a, b iam.Action) int {
-			return slices.Index(iam.Actions, a) - slices.Index(iam.Actions, b)
-		})
-		g.Actions = slices.Compact(g.Actions)
-	}
-	slices.SortFunc(t.Grants, func(a, b iam.Grant) int { return strings.Compare(grantKey(a), grantKey(b)) })
-}
-
-func grantKey(g iam.Grant) string {
-	switch {
-	case g.Everyone:
-		return "e:"
-	case g.User != "":
-		return "u:" + g.User
-	}
-	return "g:" + g.Group
-}
-
-func sortedUnique(ss []string) []string {
-	out := slices.Clone(ss)
-	sort.Strings(out)
-	return slices.Compact(out)
-}
-
-func sameGrants(a, b []iam.Grant) bool {
-	x, y := iam.Target{Grants: slices.Clone(a)}, iam.Target{Grants: slices.Clone(b)}
-	normalize(&x)
-	normalize(&y)
-	return grantsEqual(x.Grants, y.Grants)
-}
-
-func grantsEqual(a, b []iam.Grant) bool {
-	return slices.EqualFunc(a, b, func(x, y iam.Grant) bool {
-		return x.User == y.User && x.Group == y.Group && x.Everyone == y.Everyone && slices.Equal(x.Actions, y.Actions)
-	})
 }

@@ -9,16 +9,23 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
+	"os"
 
 	"github.com/infinitedepo/stashyard/internal/artifactoryimport"
 	"github.com/infinitedepo/stashyard/internal/config"
 )
 
-const artifactoryImportUsage = `  artifactory-import -url <Artifactory base URL> -token-file <file> [-dry-run]
+const artifactoryImportUsage = `  artifactory-import -url <Artifactory base URL> -token-file <file> [-dry-run] [-allow-internal-remotes]
                                   Create the repositories, users, groups and permission targets of an Artifactory
-                                  instance here; configuration only, no artifacts (docs/how-to/artifactory-import.md)
+                                  instance here; configuration only, no artifacts. Objects Stashyard has already are
+                                  never changed. Exits 1 if any object is not imported (docs/how-to/artifactory-import.md)
 `
+
+// lookupRemoteHost resolves remote repository hosts for the internal-address check; nil is the system resolver.
+// Tests replace it.
+var lookupRemoteHost func(ctx context.Context, host string) ([]netip.Addr, error)
 
 // adminArtifactoryImport runs stashyard admin artifactory-import: it reads an Artifactory instance's configuration
 // and creates the matching objects through this server's REST API.
@@ -33,13 +40,17 @@ func adminArtifactoryImport(ctx context.Context, args []string, stdout, stderr i
 	var (
 		artURL    = fs.String("url", "", "Artifactory base URL, e.g. https://artifactory.example.com/artifactory")
 		tokenFile = fs.String("token-file", "", "file holding an Artifactory admin's access token (or API key); never printed")
-		dryRun    = fs.Bool("dry-run", false, "print the plan (create, update, unchanged, unmapped) and change nothing")
+		dryRun    = fs.Bool("dry-run", false, "print the plan (create, unchanged, not imported) and change nothing")
+		internal  = fs.Bool("allow-internal-remotes", false, "also import remote repositories whose URL names or resolves to a loopback, private or link-local address")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 || *artURL == "" || *tokenFile == "" {
-		return errors.New("usage: stashyard admin artifactory-import -url <Artifactory base URL> -token-file <file> [-dry-run]")
+		return errors.New("usage: stashyard admin artifactory-import -url <Artifactory base URL> -token-file <file> [-dry-run] [-allow-internal-remotes]")
+	}
+	if fi, err := os.Stat(*tokenFile); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		_, _ = fmt.Fprintf(stderr, "warning: the token file %s can be read by other users; restrict it with chmod 600\n", *tokenFile)
 	}
 	token, err := artifactoryimport.ReadToken(*tokenFile)
 	if err != nil {
@@ -63,19 +74,22 @@ func adminArtifactoryImport(ctx context.Context, args []string, stdout, stderr i
 		return err
 	}
 	api := apiClient{c}
-	plan, err := artifactoryimport.NewPlan(ctx, api, snap)
+	plan, err := artifactoryimport.NewPlan(ctx, api, snap, artifactoryimport.Options{AllowInternalRemotes: *internal,
+		LookupHost: lookupRemoteHost})
 	if err != nil {
 		return err
 	}
 	if *dryRun {
 		_, _ = fmt.Fprintf(stdout, "Plan for importing %s into %s (dry run):\n\n", src.Base(), c.base)
 		plan.Print(stdout, true)
-		return nil
+		return plan.Result()
 	}
 	_, _ = fmt.Fprintf(stdout, "Importing %s into %s:\n\n", src.Base(), c.base)
-	applyErr := plan.Apply(ctx, api)
+	if err := plan.Apply(ctx, api); err != nil && !errors.Is(err, artifactoryimport.ErrFailed) {
+		return err
+	}
 	plan.Print(stdout, false)
-	return applyErr
+	return plan.Result()
 }
 
 // apiClient is the REST client as the importer's API.

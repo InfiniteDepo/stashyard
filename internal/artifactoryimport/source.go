@@ -31,6 +31,8 @@ const (
 	MaxItems = 100_000
 	// MaxPages bounds the pages of one paged list.
 	MaxPages = 1_000
+	// MaxTotalBytes bounds everything read from Artifactory in one run, all lists and objects together.
+	MaxTotalBytes = 512 << 20
 	// MaxTokenBytes bounds the token file.
 	MaxTokenBytes = 64 << 10
 )
@@ -48,6 +50,8 @@ type Source struct {
 	base  *url.URL
 	token string
 	http  *http.Client
+	// read is how much the run has read so far; maxTotal bounds it (MaxTotalBytes).
+	read, maxTotal int64
 }
 
 // ReadToken reads an Artifactory access token (or API key) from a file: the file's content with surrounding white
@@ -107,7 +111,7 @@ func NewSource(base, token string, hc *http.Client) (*Source, error) {
 		}
 		return nil
 	}
-	return &Source{base: u, token: token, http: c}, nil
+	return &Source{base: u, token: token, http: c, maxTotal: MaxTotalBytes}, nil
 }
 
 // Base is the Artifactory base URL, without a trailing slash.
@@ -171,11 +175,16 @@ func (s *Source) get(ctx context.Context, path string, query url.Values, limit i
 		}
 		return fmt.Errorf("%s: artifactory returned HTTP %d%s", what, res.StatusCode, msg)
 	}
+	limit = min(limit, s.maxTotal-s.read)
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, s.scrub(err))
 	}
+	s.read += int64(len(b))
 	if int64(len(b)) > limit {
+		if s.read > s.maxTotal {
+			return fmt.Errorf("%s: %w (more than %d bytes in all)", what, ErrTooLarge, s.maxTotal)
+		}
 		return fmt.Errorf("%s: %w (more than %d bytes)", what, ErrTooLarge, limit)
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))

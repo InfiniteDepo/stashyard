@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -29,13 +28,15 @@ type API interface {
 // Action is what an import does with one object.
 type Action string
 
-// Actions.
+// Actions. The import only ever creates: an object Stashyard has already is never changed.
 const (
-	Create    Action = "create"
-	Update    Action = "update"
+	Create Action = "create"
+	// Unchanged is an object Stashyard has already, the same as the import would create it (from an earlier run).
 	Unchanged Action = "unchanged"
-	Skip      Action = "unmapped"
-	Failed    Action = "failed"
+	// NotImported is an object the import leaves out: one Stashyard has already and that differs, or one that
+	// cannot be mapped without granting, fetching or enabling more than Artifactory does.
+	NotImported Action = "not imported"
+	Failed      Action = "failed"
 )
 
 // Item is one object of a plan.
@@ -44,9 +45,11 @@ type Item struct {
 	// Name is the Stashyard name; Source the Artifactory name, when it differs.
 	Name, Source string
 	Action       Action
-	// Detail says what is created, which fields change, why the object is not mapped, or why it failed.
+	// Detail says what is created, why the object is not imported, or why it failed.
 	Detail string
-	apply  func(ctx context.Context, api API) error
+	// create sends a POST with body to path.
+	path string
+	body any
 }
 
 // Plan is what an import does: every object, and every setting it does not carry over.
@@ -57,32 +60,23 @@ type Plan struct {
 
 // state is what Stashyard has, read before planning.
 type state struct {
-	repos    map[string]*repo.Repository
-	rawRepos map[string]map[string]any
-	users    map[string]*iam.User
-	groups   map[string]*iam.Group
-	targets  map[string]*iam.Target
+	repos   map[string]*repo.Repository
+	users   map[string]*iam.User
+	groups  map[string]*iam.Group
+	targets map[string]*iam.Target
 }
 
 func load(ctx context.Context, api API) (*state, error) {
-	st := &state{repos: map[string]*repo.Repository{}, rawRepos: map[string]map[string]any{},
-		users: map[string]*iam.User{}, groups: map[string]*iam.Group{}, targets: map[string]*iam.Target{}}
+	st := &state{repos: map[string]*repo.Repository{}, users: map[string]*iam.User{}, groups: map[string]*iam.Group{},
+		targets: map[string]*iam.Target{}}
 	var repos struct {
-		Repositories []json.RawMessage `json:"repositories"`
+		Repositories []*repo.Repository `json:"repositories"`
 	}
 	if err := api.Do(ctx, "GET", "/api/v1/repositories", nil, &repos); err != nil {
 		return nil, fmt.Errorf("list Stashyard repositories: %w", err)
 	}
-	for _, raw := range repos.Repositories {
-		var r repo.Repository
-		var m map[string]any
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return nil, fmt.Errorf("list Stashyard repositories: %w", err)
-		}
-		if err := json.Unmarshal(raw, &m); err != nil {
-			return nil, fmt.Errorf("list Stashyard repositories: %w", err)
-		}
-		st.repos[r.Name], st.rawRepos[r.Name] = &r, m
+	for _, r := range repos.Repositories {
+		st.repos[strings.ToLower(r.Name)] = r
 	}
 	var users struct {
 		Users []*iam.User `json:"users"`
@@ -100,7 +94,7 @@ func load(ctx context.Context, api API) (*state, error) {
 		return nil, fmt.Errorf("list Stashyard groups: %w", err)
 	}
 	for _, g := range groups.Groups {
-		st.groups[g.Name] = g
+		st.groups[strings.ToLower(g.Name)] = g
 	}
 	var targets struct {
 		Targets []*iam.Target `json:"permissions"`
@@ -109,38 +103,28 @@ func load(ctx context.Context, api API) (*state, error) {
 		return nil, fmt.Errorf("list Stashyard permission targets: %w", err)
 	}
 	for _, t := range targets.Targets {
-		st.targets[t.Name] = t
+		st.targets[strings.ToLower(t.Name)] = t
 	}
 	return st, nil
 }
 
 // NewPlan reads what Stashyard has and plans the import of snap. It changes nothing.
-func NewPlan(ctx context.Context, api API, snap *Snapshot) (*Plan, error) {
+func NewPlan(ctx context.Context, api API, snap *Snapshot, opts Options) (*Plan, error) {
 	st, err := load(ctx, api)
 	if err != nil {
 		return nil, err
 	}
-	existing := map[string]Existing{}
-	for name, r := range st.repos {
-		existing[name] = Existing{Format: r.Format, Kind: r.Kind, Replica: r.IsReplica()}
+	p := &Plan{}
+	b := &builder{ctx: ctx, plan: p, st: st, opts: opts, users: map[string]string{}, groups: map[string]string{},
+		repos: map[string]imported{}, userGroups: map[string][]string{}}
+	for _, name := range snap.Missing {
+		kind, obj, _ := strings.Cut(name, "/")
+		b.notImported(kind, obj, "", "listed by Artifactory but not found when read")
 	}
-	m := Map(snap, existing)
-	p := &Plan{Notes: m.Notes}
-	for _, w := range m.users {
-		p.Items = append(p.Items, planUser(w, st, p))
-	}
-	for _, w := range m.groups {
-		p.Items = append(p.Items, planGroup(w, st))
-	}
-	for _, w := range m.repos {
-		p.Items = append(p.Items, planRepo(w, st))
-	}
-	for _, w := range m.targets {
-		p.Items = append(p.Items, planTarget(w, st))
-	}
-	for _, u := range m.Unmapped {
-		p.Items = append(p.Items, &Item{Kind: u.Kind, Name: u.Object, Action: Skip, Detail: u.Reason})
-	}
+	b.mapUsers(snap.Users)
+	b.mapGroups(snap.Groups)
+	b.mapRepos(snap.Repositories)
+	b.mapTargets(snap.Permissions)
 	return p, nil
 }
 
@@ -152,102 +136,42 @@ func item(kind, name, source string) *Item {
 	return it
 }
 
-func planUser(w *wantUser, st *state, p *Plan) *Item {
-	it := item(KindUser, w.username, w.source)
-	cur := st.users[w.username]
-	if cur == nil {
-		it.Action = Create
-		details := []string{"local user without a password"}
-		if w.admin {
-			details = append(details, "admin")
-		}
-		if w.disabled {
-			details = append(details, "disabled")
-		}
-		it.Detail = strings.Join(details, ", ")
-		body := map[string]any{"username": w.username, "email": w.email, "admin": w.admin}
-		it.apply = func(ctx context.Context, api API) error {
-			if err := api.Do(ctx, "POST", "/api/v1/users", body, nil); err != nil {
-				return err
-			}
-			if w.disabled {
-				return api.Do(ctx, "PATCH", "/api/v1/users/"+url.PathEscape(w.username), map[string]any{"disabled": true}, nil)
-			}
-			return nil
-		}
-		return it
-	}
-	if cur.Kind == iam.KindService {
-		it.Action, it.Detail = Skip, "a Stashyard service account has this name; left unchanged"
-		return it
-	}
-	patch := map[string]any{}
-	var changed []string
-	if w.email != "" && w.email != cur.Email {
-		patch["email"], changed = w.email, append(changed, "email")
-	}
-	if w.admin && !cur.Admin {
-		patch["admin"], changed = true, append(changed, "admin")
-	}
-	if !w.admin && cur.Admin {
-		p.Notes = append(p.Notes, Note{Kind: KindUser, Object: w.source, Setting: "admin",
-			Reason: "the Stashyard user is an admin and stays one: the import does not remove admin rights"})
-	}
-	if w.disabled && !cur.Disabled {
-		patch["disabled"], changed = true, append(changed, "disabled")
-	}
-	if len(changed) == 0 {
+// existing is the item for an object Stashyard has already: unchanged if it is what the import would create, else
+// not imported.
+func existing(it *Item, same bool, what string) *Item {
+	if same {
 		it.Action = Unchanged
-		return it
+	} else {
+		it.Action, it.Detail = NotImported, "a "+what+" with this name already exists in Stashyard"
 	}
-	it.Action, it.Detail = Update, strings.Join(changed, ", ")
-	it.apply = func(ctx context.Context, api API) error {
-		return api.Do(ctx, "PATCH", "/api/v1/users/"+url.PathEscape(w.username), patch, nil)
+	return it
+}
+
+func planUser(w *wantUser, st *state) *Item {
+	it := item(KindUser, w.username, w.source)
+	if cur := st.users[w.username]; cur != nil {
+		return existing(it, cur.Kind == iam.KindUser && cur.Source == iam.SourceLocal && cur.Email == w.email &&
+			cur.Admin == w.admin && !cur.Disabled, "user")
 	}
+	it.Action, it.Detail = Create, "local user without a password"
+	if w.admin {
+		it.Detail += ", admin"
+	}
+	it.path, it.body = "/api/v1/users", map[string]any{"username": w.username, "email": w.email, "admin": w.admin}
 	return it
 }
 
 func planGroup(w *wantGroup, st *state) *Item {
 	it := item(KindGroup, w.name, w.source)
-	cur := st.groups[w.name]
-	if cur == nil {
-		it.Action = Create
-		it.Detail = fmt.Sprintf("%d members", len(w.members))
-		body := map[string]any{"name": w.name, "description": w.description, "members": nonNil(w.members),
-			"externalNames": []string{}}
-		it.apply = func(ctx context.Context, api API) error { return api.Do(ctx, "POST", "/api/v1/groups", body, nil) }
-		return it
+	if cur := st.groups[w.name]; cur != nil {
+		members := slices.Clone(cur.Members)
+		sort.Strings(members)
+		return existing(it, cur.Description == w.description && slices.Equal(members, w.members) &&
+			len(cur.ExternalNames) == 0 && cur.SCIM == nil && cur.TokenMaxLifetime == nil && cur.TokenDefaultLifetime == nil, "group")
 	}
-	var changed []string
-	if w.description != cur.Description {
-		changed = append(changed, "description")
-	}
-	members := slices.Clone(cur.Members)
-	for _, u := range w.members {
-		if !slices.Contains(members, u) {
-			members = append(members, u)
-		}
-	}
-	if len(members) != len(cur.Members) {
-		changed = append(changed, fmt.Sprintf("members (+%d)", len(members)-len(cur.Members)))
-	}
-	if len(changed) == 0 {
-		it.Action = Unchanged
-		return it
-	}
-	it.Action, it.Detail = Update, strings.Join(changed, ", ")
-	// The members by hand are the group's and Artifactory's; SSO and SCIM members, external names and key lifetimes
-	// stay as they are.
-	body := map[string]any{"description": w.description, "members": nonNil(members), "externalNames": nonNil(cur.ExternalNames)}
-	if cur.TokenMaxLifetime != nil {
-		body["tokenMaxLifetime"] = cur.TokenMaxLifetime
-	}
-	if cur.TokenDefaultLifetime != nil {
-		body["tokenDefaultLifetime"] = cur.TokenDefaultLifetime
-	}
-	it.apply = func(ctx context.Context, api API) error {
-		return api.Do(ctx, "PUT", "/api/v1/groups/"+url.PathEscape(w.name), body, nil)
-	}
+	it.Action, it.Detail = Create, fmt.Sprintf("%d members", len(w.members))
+	it.path, it.body = "/api/v1/groups", map[string]any{"name": w.name, "description": w.description, "members": w.members,
+		"externalNames": []string{}}
 	return it
 }
 
@@ -256,19 +180,6 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
-}
-
-// asMap is v as a JSON object, without the fields the server sets.
-func asMap(v any) map[string]any {
-	b, _ := json.Marshal(v)
-	var m map[string]any
-	_ = json.Unmarshal(b, &m)
-	delete(m, "createdAt")
-	delete(m, "updatedAt")
-	if r, ok := m["remote"].(map[string]any); ok {
-		delete(r, "passwordSet") // never sent: an absent password keeps the stored one, and the import sets none
-	}
-	return m
 }
 
 // repoField is the value of a managed field of r, for comparing.
@@ -310,138 +221,64 @@ func repoField(r *repo.Repository, path string) any {
 
 func planRepo(w *wantRepo, st *state) *Item {
 	it := item(KindRepository, w.r.Name, w.source)
-	cur := st.repos[w.r.Name]
-	if cur == nil {
-		it.Action, it.Detail = Create, w.r.Format+" "+string(w.r.Kind)
-		body := asMap(&w.r)
-		it.apply = func(ctx context.Context, api API) error {
-			return api.Do(ctx, "POST", "/api/v1/repositories", body, nil)
+	if cur := st.repos[w.r.Name]; cur != nil {
+		same := cur.Kind == w.r.Kind && cur.Format == w.r.Format && !cur.IsReplica()
+		for _, f := range w.managed {
+			same = same && reflect.DeepEqual(repoField(cur, f), repoField(&w.r, f))
 		}
-		return it
+		return existing(it, same, "repository")
 	}
-	switch {
-	case cur.Kind != w.r.Kind || cur.Format != w.r.Format:
-		it.Action = Skip
-		it.Detail = fmt.Sprintf("Stashyard has a %s %s repository of this name; Artifactory's is %s %s; left unchanged",
-			cur.Format, cur.Kind, w.r.Format, w.r.Kind)
-		return it
-	case cur.IsReplica():
-		it.Action, it.Detail = Skip, "a replica in Stashyard (its home site defines it); left unchanged"
-		return it
-	}
-	var changed []string
-	for _, f := range w.managed {
-		if !reflect.DeepEqual(repoField(cur, f), repoField(&w.r, f)) {
-			changed = append(changed, f)
-		}
-	}
-	if len(changed) == 0 {
-		it.Action = Unchanged
-		return it
-	}
-	it.Action, it.Detail = Update, strings.Join(changed, ", ")
-	// The repository as Stashyard has it, with the changed fields as Artifactory has them; whatever else is set
-	// in Stashyard (cleanup, vulnerability policy, quotas, credentials) stays.
-	body := map[string]any{}
-	for k, v := range st.rawRepos[w.r.Name] {
-		body[k] = v
-	}
+	it.Action, it.Detail = Create, w.r.Format+" "+string(w.r.Kind)
+	// The body is built from the mapped repository alone: it never holds a username or password.
+	b, _ := json.Marshal(&w.r)
+	var body map[string]any
+	_ = json.Unmarshal(b, &body)
 	delete(body, "createdAt")
 	delete(body, "updatedAt")
-	want := asMap(&w.r)
-	for _, f := range changed {
-		section, field, nested := strings.Cut(f, ".")
-		if !nested {
-			body[section] = want[section]
-			continue
-		}
-		dst, _ := body[section].(map[string]any)
-		if dst == nil {
-			dst = map[string]any{}
-		} else {
-			dst = cloneMap(dst)
-		}
-		src, _ := want[section].(map[string]any)
-		if v, ok := src[field]; ok {
-			dst[field] = v
-		} else {
-			delete(dst, field)
-		}
-		body[section] = dst
-	}
 	if r, ok := body["remote"].(map[string]any); ok {
-		r = cloneMap(r)
 		delete(r, "passwordSet")
 		delete(r, "password")
-		body["remote"] = r
+		delete(r, "username")
 	}
-	it.apply = func(ctx context.Context, api API) error {
-		return api.Do(ctx, "PUT", "/api/v1/repositories/"+url.PathEscape(w.r.Name), body, nil)
-	}
+	it.path, it.body = "/api/v1/repositories", body
 	return it
-}
-
-func cloneMap(m map[string]any) map[string]any {
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
 }
 
 func planTarget(w *wantTarget, st *state) *Item {
 	it := item(KindPermission, w.t.Name, w.source)
-	cur := st.targets[w.t.Name]
-	body := asMap(&w.t)
-	if cur == nil {
-		it.Action = Create
-		it.Detail = fmt.Sprintf("%d repositories, %d builds, %d grants", len(w.t.Repositories), len(w.t.Builds), len(w.t.Grants))
-		it.apply = func(ctx context.Context, api API) error { return api.Do(ctx, "POST", "/api/v1/permissions", body, nil) }
-		return it
+	if cur := st.targets[w.t.Name]; cur != nil {
+		c := *cur
+		c.Grants = slices.Clone(cur.Grants)
+		for i := range c.Grants {
+			c.Grants[i].Actions = slices.Clone(c.Grants[i].Actions)
+		}
+		normalize(&c)
+		return existing(it, slices.Equal(c.Repositories, w.t.Repositories) && slices.Equal(c.Paths, w.t.Paths) &&
+			slices.Equal(c.Builds, w.t.Builds) && grantsEqual(c.Grants, w.t.Grants), "permission target")
 	}
-	c := *cur
-	c.Grants = slices.Clone(cur.Grants)
-	for i := range c.Grants {
-		c.Grants[i].Actions = slices.Clone(c.Grants[i].Actions)
-	}
-	normalize(&c)
-	var changed []string
-	if !slices.Equal(c.Repositories, w.t.Repositories) {
-		changed = append(changed, "repositories")
-	}
-	if !slices.Equal(c.Paths, w.t.Paths) {
-		changed = append(changed, "paths")
-	}
-	if !slices.Equal(c.Builds, w.t.Builds) {
-		changed = append(changed, "builds")
-	}
-	if !grantsEqual(c.Grants, w.t.Grants) {
-		changed = append(changed, "grants")
-	}
-	if len(changed) == 0 {
-		it.Action = Unchanged
-		return it
-	}
-	it.Action, it.Detail = Update, strings.Join(changed, ", ")
-	it.apply = func(ctx context.Context, api API) error {
-		return api.Do(ctx, "PUT", "/api/v1/permissions/"+url.PathEscape(w.t.Name), body, nil)
-	}
+	it.Action = Create
+	it.Detail = fmt.Sprintf("%d repositories, %d builds, %d grants", len(w.t.Repositories), len(w.t.Builds), len(w.t.Grants))
+	it.path, it.body = "/api/v1/permissions", map[string]any{"name": w.t.Name, "repositories": w.t.Repositories,
+		"paths": w.t.Paths, "builds": w.t.Builds, "grants": w.t.Grants}
 	return it
 }
 
-// ErrFailed means some objects could not be created or updated; the plan's items say which and why.
-var ErrFailed = errors.New("some objects were not imported")
+// ErrFailed means some objects could not be created; the plan's items say which and why.
+var ErrFailed = errors.New("some objects failed")
 
-// Apply creates and updates what the plan says, in order: users, groups, repositories (virtual ones after their
-// members), permission targets. An object that fails is marked failed and the rest go on; the error is then
-// ErrFailed.
+// ErrNotImported means some objects are not imported; the plan's "Not imported" section says which and why.
+var ErrNotImported = errors.New("some objects were not imported")
+
+// Apply creates what the plan says, in order: users, groups, repositories (virtual ones after their members),
+// permission targets. It only creates (POST): an object made in Stashyard since the plan is refused by the server,
+// never replaced. An object that fails is marked failed and the rest go on; the error is then ErrFailed.
 func (p *Plan) Apply(ctx context.Context, api API) error {
 	failed := 0
 	for _, it := range p.Items {
-		if it.apply == nil {
+		if it.Action != Create {
 			continue
 		}
-		if err := it.apply(ctx, api); err != nil {
+		if err := api.Do(ctx, "POST", it.path, it.body, nil); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -455,6 +292,19 @@ func (p *Plan) Apply(ctx context.Context, api API) error {
 	return nil
 }
 
+// Result is the error a finished run reports: ErrFailed if objects failed, else ErrNotImported if objects are not
+// imported, else nil.
+func (p *Plan) Result() error {
+	c := p.Count()
+	switch {
+	case c[Failed] > 0:
+		return fmt.Errorf("%w: %d failed, %d not imported", ErrFailed, c[Failed], c[NotImported])
+	case c[NotImported] > 0:
+		return fmt.Errorf("%w: %d (see \"Not imported\")", ErrNotImported, c[NotImported])
+	}
+	return nil
+}
+
 // Count is how many items have each action.
 func (p *Plan) Count() map[Action]int {
 	n := map[Action]int{}
@@ -464,39 +314,56 @@ func (p *Plan) Count() map[Action]int {
 	return n
 }
 
-// Print writes the plan for people: one line per object, then the settings not imported, then a summary. dryRun
-// says whether it was applied.
+var kindOrder = map[string]int{KindUser: 0, KindGroup: 1, KindRepository: 2, KindPermission: 3}
+
+func itemName(it *Item) string {
+	if it.Source != "" {
+		return it.Name + " (Artifactory: " + it.Source + ")"
+	}
+	return it.Name
+}
+
+// Print writes the plan for people: one line per object created, unchanged or failed; the objects not imported;
+// the settings not carried over; a summary. dryRun says whether it was applied.
 func (p *Plan) Print(w io.Writer, dryRun bool) {
-	kinds := map[string]int{KindUser: 0, KindGroup: 1, KindRepository: 2, KindPermission: 3}
 	items := slices.Clone(p.Items)
-	sort.SliceStable(items, func(i, j int) bool { return kinds[items[i].Kind] < kinds[items[j].Kind] })
+	sort.SliceStable(items, func(i, j int) bool { return kindOrder[items[i].Kind] < kindOrder[items[j].Kind] })
+	var skipped []*Item
 	for _, it := range items {
-		name := it.Name
-		if it.Source != "" {
-			name += " (Artifactory: " + it.Source + ")"
+		if it.Action == NotImported {
+			skipped = append(skipped, it)
+			continue
 		}
 		label := string(it.Action)
-		if !dryRun && (it.Action == Create || it.Action == Update) {
-			label += "d"
+		if !dryRun && it.Action == Create {
+			label = "created"
 		}
-		line := fmt.Sprintf("%-10s %-11s %s", label, it.Kind, name)
+		line := fmt.Sprintf("%-10s %-11s %s", label, it.Kind, itemName(it))
 		if it.Detail != "" {
 			line += ": " + it.Detail
 		}
 		_, _ = fmt.Fprintln(w, oneLine(line))
 	}
+	if len(skipped) > 0 {
+		_, _ = fmt.Fprintln(w, "\nNot imported:")
+		for _, it := range skipped {
+			_, _ = fmt.Fprintln(w, oneLine(fmt.Sprintf("  %s %s: %s", it.Kind, itemName(it), it.Detail)))
+		}
+	}
 	if len(p.Notes) > 0 {
 		_, _ = fmt.Fprintln(w, "\nSettings not imported:")
 		notes := slices.Clone(p.Notes)
-		sort.SliceStable(notes, func(i, j int) bool { return kinds[notes[i].Kind] < kinds[notes[j].Kind] })
+		sort.SliceStable(notes, func(i, j int) bool { return kindOrder[notes[i].Kind] < kindOrder[notes[j].Kind] })
 		for _, n := range notes {
 			_, _ = fmt.Fprintln(w, oneLine(fmt.Sprintf("  %s %s: %s: %s", n.Kind, n.Object, n.Setting, n.Reason)))
 		}
 	}
 	c := p.Count()
-	verb := map[bool][2]string{true: {"to create", "to update"}, false: {"created", "updated"}}[dryRun]
-	summary := fmt.Sprintf("\n%d %s, %d %s, %d unchanged, %d unmapped", c[Create], verb[0], c[Update], verb[1],
-		c[Unchanged], c[Skip])
+	verb := "created"
+	if dryRun {
+		verb = "to create"
+	}
+	summary := fmt.Sprintf("\n%d %s, %d unchanged, %d not imported", c[Create], verb, c[Unchanged], c[NotImported])
 	if c[Failed] > 0 {
 		summary += fmt.Sprintf(", %d failed", c[Failed])
 	}
@@ -507,10 +374,11 @@ func (p *Plan) Print(w io.Writer, dryRun bool) {
 	_, _ = fmt.Fprintln(w, summary)
 }
 
-// oneLine keeps a line to one line of printable text, whatever the names in it hold.
+// oneLine keeps a line to one line of printable text, whatever the names in it hold: control and format characters
+// (such as bidirectional overrides) become spaces.
 func oneLine(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == unicode.ReplacementChar {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar {
 			return ' '
 		}
 		return r

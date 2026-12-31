@@ -18,5 +18,21 @@
   {
     "name": "Distribution only",
     "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/Distribution only"
+  },
+  {
+    "name": "dev-read",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/dev-read"
+  },
+  {
+    "name": "team-deploy",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/team-deploy"
+  },
+  {
+    "name": "bad-include",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/bad-include"
+  },
+  {
+    "name": "mixed-ref",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/mixed-ref"
   }
 ]

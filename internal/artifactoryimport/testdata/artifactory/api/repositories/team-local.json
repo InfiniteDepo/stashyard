@@ -1,0 +1,16 @@
+{
+  "key": "team-local",
+  "rclass": "local",
+  "packageType": "generic",
+  "description": "Team files",
+  "repoLayoutRef": "simple-default",
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "projectKey": "",
+  "environments": []
+}

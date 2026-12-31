@@ -1,0 +1,19 @@
+{
+  "name": "bad-include",
+  "repo": {
+    "include-patterns": [
+      "**.tgz"
+    ],
+    "exclude-patterns": [],
+    "repositories": [
+      "npm-local"
+    ],
+    "actions": {
+      "groups": {
+        "readers": [
+          "read"
+        ]
+      }
+    }
+  }
+}

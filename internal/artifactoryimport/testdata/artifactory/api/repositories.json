@@ -89,5 +89,33 @@
     "description": "",
     "url": "https://artifactory.example.com/artifactory/release-bundles",
     "packageType": "Releasebundles"
+  },
+  {
+    "key": "localhost-remote",
+    "type": "REMOTE",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/localhost-remote",
+    "packageType": "Npm"
+  },
+  {
+    "key": "corp-npm",
+    "type": "REMOTE",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/corp-npm",
+    "packageType": "Npm"
+  },
+  {
+    "key": "conda-remote",
+    "type": "REMOTE",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/conda-remote",
+    "packageType": "Conda"
+  },
+  {
+    "key": "team-local",
+    "type": "LOCAL",
+    "description": "Team files",
+    "url": "https://artifactory.example.com/artifactory/team-local",
+    "packageType": "Generic"
   }
 ]

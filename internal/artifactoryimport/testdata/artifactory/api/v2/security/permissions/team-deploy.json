@@ -1,0 +1,22 @@
+{
+  "name": "team-deploy",
+  "repo": {
+    "include-patterns": [
+      "**"
+    ],
+    "exclude-patterns": [
+      ""
+    ],
+    "repositories": [
+      "team-local"
+    ],
+    "actions": {
+      "groups": {
+        "developers": [
+          "read",
+          "write"
+        ]
+      }
+    }
+  }
+}

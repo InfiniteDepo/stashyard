@@ -5,9 +5,11 @@ package artifactoryimport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -68,6 +70,20 @@ func newFakeArtifactory(t *testing.T) *fakeArtifactory {
 
 func (f *fakeArtifactory) base() string { return f.URL + "/artifactory" }
 
+// testLookup resolves the testdata's remote hosts: the example.org ones to a documentation address, the corp one to
+// a private address; any other name does not resolve.
+func testLookup(_ context.Context, host string) ([]netip.Addr, error) {
+	switch host {
+	case "repo.example.org", "registry.example.org", "pypi.example.org", "conda.example.org":
+		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+	case "npm.corp.example.com":
+		return []netip.Addr{netip.MustParseAddr("203.0.113.11"), netip.MustParseAddr("10.20.30.40")}, nil
+	}
+	return nil, errors.New("no such host")
+}
+
+var testOptions = Options{LookupHost: testLookup}
+
 func (f *fakeArtifactory) source(t *testing.T) *Source {
 	t.Helper()
 	s, err := NewSource(f.base(), testToken, f.Client())
@@ -88,7 +104,7 @@ type fakeStashyard struct {
 
 func newFakeStashyard() *fakeStashyard {
 	return &fakeStashyard{repos: map[string]map[string]any{}, users: map[string]map[string]any{
-		"admin": {"username": "admin", "email": "admin@example.com", "kind": "user", "source": "local", "admin": true, "disabled": false},
+		"admin": {"username": "admin", "email": "", "kind": "user", "source": "local", "admin": true, "disabled": false},
 	}, groups: map[string]map[string]any{}, targets: map[string]map[string]any{}}
 }
 
@@ -169,28 +185,8 @@ func (s *fakeStashyard) Do(_ context.Context, method, path string, body, out any
 		in["createdAt"] = "2026-12-30T00:00:00Z"
 		coll[n] = in
 		return nil
-	case (method == "PUT" || method == "PATCH") && name != "":
-		cur := coll[name]
-		if cur == nil {
-			return &apiErr{404, "not found"}
-		}
-		if err := s.check(parts[0], in); err != nil {
-			return err
-		}
-		next := in
-		if method == "PATCH" {
-			next = map[string]any{}
-			for k, v := range cur {
-				next[k] = v
-			}
-			for k, v := range in {
-				next[k] = v
-			}
-		}
-		next[nameKey] = name
-		next["createdAt"] = cur["createdAt"]
-		coll[name] = next
-		return nil
+	case method == "PUT" || method == "PATCH" || method == "DELETE":
+		return &apiErr{400, "the import must only create"}
 	}
 	return &apiErr{405, "method not allowed"}
 }
@@ -204,8 +200,10 @@ func (s *fakeStashyard) check(kind string, in map[string]any) error {
 	switch kind {
 	case "repositories":
 		if r, ok := in["remote"].(map[string]any); ok {
-			if _, ok := r["password"]; ok {
-				return &apiErr{400, "the import must not send a password"}
+			for _, k := range []string{"password", "username", "passwordSet"} {
+				if _, ok := r[k]; ok {
+					return &apiErr{400, "the import must not send remote." + k}
+				}
 			}
 		}
 		if v, ok := in["virtual"].(map[string]any); ok {

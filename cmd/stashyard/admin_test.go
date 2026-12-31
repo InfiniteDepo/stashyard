@@ -21,6 +21,12 @@ import (
 // startNode runs a node in-process and returns its URL and database URL.
 func startNode(t *testing.T) (string, string) {
 	t.Helper()
+	return startNodeWith(t, nil)
+}
+
+// startNodeWith is startNode with changes to the node's configuration.
+func startNodeWith(t *testing.T, change func(*config.Config)) (string, string) {
+	t.Helper()
 	dbURL := dbtest.URL(t)
 	cfg := config.Default()
 	cfg.Node.ID = "cli-test"
@@ -28,6 +34,9 @@ func startNode(t *testing.T) (string, string) {
 	cfg.Storage.Filesystem.Path = t.TempDir()
 	cfg.Auth.InitialAdmin.Password = "initial admin password"
 	cfg.Vulnerabilities.OSV.URL = ""
+	if change != nil {
+		change(&cfg)
+	}
 	a, err := app.New(context.Background(), cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
