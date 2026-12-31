@@ -1,0 +1,22 @@
+{
+  "name": "Any Remote",
+  "repo": {
+    "include-patterns": [
+      "**"
+    ],
+    "exclude-patterns": [
+      ""
+    ],
+    "repositories": [
+      "ANY REMOTE"
+    ],
+    "actions": {
+      "groups": {
+        "readers": [
+          "read",
+          "write"
+        ]
+      }
+    }
+  }
+}

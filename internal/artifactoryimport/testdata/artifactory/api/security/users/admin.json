@@ -1,0 +1,16 @@
+{
+  "name": "admin",
+  "email": "admin@example.com",
+  "admin": true,
+  "profileUpdatable": true,
+  "disableUIAccess": false,
+  "internalPasswordDisabled": false,
+  "lastLoggedIn": "2026-11-02T10:00:00.000Z",
+  "realm": "internal",
+  "groups": [
+    "readers"
+  ],
+  "watchManager": false,
+  "policyManager": false,
+  "reportsManager": false
+}

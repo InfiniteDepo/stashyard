@@ -1,0 +1,22 @@
+{
+  "name": "Distribution only",
+  "releaseBundle": {
+    "include-patterns": [
+      "**"
+    ],
+    "exclude-patterns": [
+      ""
+    ],
+    "repositories": [
+      "release-bundles"
+    ],
+    "actions": {
+      "groups": {
+        "readers": [
+          "read",
+          "distribute"
+        ]
+      }
+    }
+  }
+}

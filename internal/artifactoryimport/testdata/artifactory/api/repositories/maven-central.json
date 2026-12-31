@@ -1,0 +1,57 @@
+{
+  "key": "maven-central",
+  "rclass": "remote",
+  "packageType": "maven",
+  "description": "Maven Central mirror",
+  "url": "https://repo.example.org/maven2",
+  "username": "svc-reader",
+  "password": "MASKED-SECRET-PLACEHOLDER-1",
+  "repoLayoutRef": "maven-2-default",
+  "offline": false,
+  "socketTimeoutMillis": 20000,
+  "retrievalCachePeriodSecs": 3600,
+  "hardFail": true,
+  "storeArtifactsLocally": true,
+  "remoteRepoChecksumPolicyType": "generate-if-absent",
+  "missedRetrievalCachePeriodSecs": 1800,
+  "metadataRetrievalTimeoutSecs": 60,
+  "assumedOfflinePeriodSecs": 300,
+  "unusedArtifactsCleanupPeriodHours": 0,
+  "fetchJarsEagerly": false,
+  "fetchSourcesEagerly": false,
+  "shareConfiguration": false,
+  "synchronizeProperties": false,
+  "blockMismatchingMimeTypes": true,
+  "listRemoteFolderItems": true,
+  "allowAnyHostAuth": false,
+  "enableCookieManagement": false,
+  "bypassHeadRequests": false,
+  "clientTlsCertificate": "",
+  "contentSynchronisation": {
+    "enabled": false,
+    "statistics": {
+      "enabled": false
+    },
+    "properties": {
+      "enabled": false
+    },
+    "source": {
+      "originAbsenceDetection": false
+    }
+  },
+  "handleReleases": true,
+  "handleSnapshots": true,
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

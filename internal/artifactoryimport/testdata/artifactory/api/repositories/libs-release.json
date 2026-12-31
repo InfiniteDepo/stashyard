@@ -1,0 +1,32 @@
+{
+  "key": "libs-release",
+  "rclass": "virtual",
+  "packageType": "maven",
+  "description": "All Java libraries",
+  "repositories": [
+    "libs-release-local",
+    "maven-central",
+    "npm-local",
+    "gone-local"
+  ],
+  "defaultDeploymentRepo": "libs-release-local",
+  "repoLayoutRef": "maven-2-default",
+  "artifactoryRequestsCanRetrieveRemoteArtifacts": false,
+  "pomRepositoryReferencesCleanupPolicy": "discard_active_reference",
+  "keyPair": "",
+  "forceMavenAuthentication": false,
+  "virtualRetrievalCachePeriodSecs": 7200,
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

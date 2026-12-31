@@ -1,0 +1,7 @@
+{
+  "key": "bower-remote",
+  "rclass": "remote",
+  "packageType": "bower",
+  "url": "https://bower.example.org",
+  "description": ""
+}

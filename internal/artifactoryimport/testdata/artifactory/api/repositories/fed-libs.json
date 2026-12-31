@@ -1,0 +1,12 @@
+{
+  "key": "fed-libs",
+  "rclass": "federated",
+  "packageType": "maven",
+  "description": "",
+  "members": [
+    {
+      "url": "https://artifactory.example.com/artifactory/fed-libs",
+      "enabled": true
+    }
+  ]
+}

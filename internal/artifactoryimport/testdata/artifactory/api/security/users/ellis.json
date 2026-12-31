@@ -1,0 +1,13 @@
+{
+  "name": "ellis",
+  "email": "ellis@example.org",
+  "admin": false,
+  "profileUpdatable": false,
+  "disableUIAccess": true,
+  "internalPasswordDisabled": true,
+  "realm": "saml",
+  "groups": [
+    "developers",
+    "Release Managers"
+  ]
+}

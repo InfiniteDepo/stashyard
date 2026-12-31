@@ -58,12 +58,15 @@ the two honestly, with sources, and describes a migration path.
 
 ## Migrating from Artifactory
 
-There is no one-step importer yet. A side-by-side move works with what exists today:
+The configuration moves in one step; the artifacts move side by side with what exists today:
 
 1. **Install Stashyard** ([Kubernetes](../install/kubernetes-aks.md), [VM](../install/vm.md)) and connect
    your identity provider ([SSO](../configuration.md#single-sign-on), [SCIM](../how-to/scim.md)).
-2. **Mirror the layout.** Artifactory's local, remote and virtual repositories map one to one onto Stashyard's
-   kinds. Declare them, with groups and permissions, in a [configuration as code](../config-as-code.md) file.
+2. **Import the configuration.** `stashyard admin artifactory-import -url <Artifactory URL> -token-file <file>
+   -dry-run` plans the import of Artifactory's local, remote and virtual repositories, users, groups and permission
+   targets, and lists every object and setting that does not map; without `-dry-run` it creates them. Running it
+   again changes only what differs. See [Import from Artifactory](../how-to/artifactory-import.md). Users are
+   created without a password, and remote repository credentials are not imported: set them afterwards.
 3. **Proxy Artifactory while you move.** For each Artifactory repository you still need, create a Stashyard remote
    repository whose URL is that repository's address (as Artifactory's own set-up instructions show it), with a
    read-only Artifactory user as `remote.username` and `remote.password`. Put it in a virtual repository with the

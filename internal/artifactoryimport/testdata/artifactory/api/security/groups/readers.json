@@ -1,0 +1,13 @@
+{
+  "name": "readers",
+  "description": "Everyone who reads",
+  "autoJoin": true,
+  "realm": "internal",
+  "adminPrivileges": false,
+  "external": false,
+  "userNames": [
+    "admin",
+    "dana",
+    "Fran.Example"
+  ]
+}

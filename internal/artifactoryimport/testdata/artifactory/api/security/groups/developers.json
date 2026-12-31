@@ -1,0 +1,12 @@
+{
+  "name": "developers",
+  "description": "Developers",
+  "autoJoin": false,
+  "realm": "internal",
+  "adminPrivileges": false,
+  "external": false,
+  "userNames": [
+    "dana",
+    "ellis"
+  ]
+}

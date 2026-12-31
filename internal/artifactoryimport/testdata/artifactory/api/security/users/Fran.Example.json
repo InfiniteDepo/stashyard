@@ -1,0 +1,10 @@
+{
+  "name": "Fran.Example",
+  "email": "fran@example.com",
+  "admin": false,
+  "profileUpdatable": true,
+  "realm": "internal",
+  "groups": [
+    "readers"
+  ]
+}

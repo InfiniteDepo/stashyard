@@ -95,7 +95,9 @@ or after its home site is lost.
 
 ### How do I migrate from JFrog Artifactory?
 
-There is no one-step importer. Run Stashyard next to Artifactory: create remote repositories whose upstream is each
+`stashyard admin artifactory-import` copies the configuration in one step: repositories, users, groups and
+permission targets, with a dry run first ([Import from Artifactory](how-to/artifactory-import.md)); it does not copy
+artifacts yet. For those, run Stashyard next to Artifactory: create remote repositories whose upstream is each
 Artifactory repository's URL, group them with the public upstreams in virtual repositories, and move clients over
 one team at a time; artifacts are cached as they are used. Publish new builds to Stashyard local repositories, and
 copy the artifacts you must keep with each format's own client. An Artifactory-compatible API subset for the JFrog

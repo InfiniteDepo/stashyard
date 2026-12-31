@@ -124,6 +124,7 @@ nav:
       - Build info and promotion: how-to/builds.md
       - Service accounts and their keys: how-to/service-accounts.md
       - Provision users with SCIM: how-to/scim.md
+      - Import from Artifactory: how-to/artifactory-import.md
       - Rotate the master key: how-to/rotate-master-key.md
       - Observability: observability.md
       - High availability: ha.md

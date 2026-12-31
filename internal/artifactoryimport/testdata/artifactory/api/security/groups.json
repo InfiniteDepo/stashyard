@@ -1,0 +1,18 @@
+[
+  {
+    "name": "readers",
+    "uri": "https://artifactory.example.com/artifactory/api/security/groups/readers"
+  },
+  {
+    "name": "developers",
+    "uri": "https://artifactory.example.com/artifactory/api/security/groups/developers"
+  },
+  {
+    "name": "Release Managers",
+    "uri": "https://artifactory.example.com/artifactory/api/security/groups/Release Managers"
+  },
+  {
+    "name": "ops",
+    "uri": "https://artifactory.example.com/artifactory/api/security/groups/ops"
+  }
+]

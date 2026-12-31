@@ -124,6 +124,9 @@ Commands (through the REST API, as the signed-in user or -token):
                   [-repositories a,b] [-read-only=true|false] [-token-lifetime 2h]
   ci-trust update <name> -f <changes.json|yaml>   Merge the file's fields into the rule (a null claim removes it)
   ci-trust delete <name>
+  artifactory-import -url <Artifactory base URL> -token-file <file> [-dry-run]
+                                  Create the repositories, users, groups and permission targets of an Artifactory
+                                  instance here; configuration only, no artifacts (docs/how-to/artifactory-import.md)
   users list
   users get <name>
   users create <name> [-admin] [-password-stdin] [-service -owner-group <group>] [-display-name <n>] [-email <e>]
@@ -407,6 +410,24 @@ $ stashyard admin export -h
     	API key (env: STASHYARD_TOKEN; default: saved by stashyard login)
   -url string
     	server URL (env: STASHYARD_URL; default: saved by stashyard login)
+```
+
+## stashyard admin artifactory-import
+
+See [Import from Artifactory](how-to/artifactory-import.md).
+
+```text
+$ stashyard admin artifactory-import -h
+  -dry-run
+    	print the plan (create, update, unchanged, unmapped) and change nothing
+  -stashyard-token string
+    	Stashyard API key of an admin (env: STASHYARD_TOKEN; default: saved by stashyard login)
+  -stashyard-url string
+    	Stashyard server URL (env: STASHYARD_URL; default: saved by stashyard login)
+  -token-file string
+    	file holding an Artifactory admin's access token (or API key); never printed
+  -url string
+    	Artifactory base URL, e.g. https://artifactory.example.com/artifactory
 ```
 
 ## stashyard admin reset-password

@@ -163,7 +163,9 @@ or after its home site is lost.
 
 ### How do I migrate from JFrog Artifactory?
 
-There is no one-step importer. Run Stashyard next to Artifactory: create remote repositories whose upstream is each
+`stashyard admin artifactory-import` copies the configuration in one step: repositories, users, groups and
+permission targets, with a dry run first ([Import from Artifactory](https://infinitedepo.github.io/stashyard/how-to/artifactory-import/)); it does not copy
+artifacts yet. For those, run Stashyard next to Artifactory: create remote repositories whose upstream is each
 Artifactory repository's URL, group them with the public upstreams in virtual repositories, and move clients over
 one team at a time; artifacts are cached as they are used. Publish new builds to Stashyard local repositories, and
 copy the artifacts you must keep with each format's own client. An Artifactory-compatible API subset for the JFrog
@@ -278,12 +280,15 @@ the two honestly, with sources, and describes a migration path.
 
 ## Migrating from Artifactory
 
-There is no one-step importer yet. A side-by-side move works with what exists today:
+The configuration moves in one step; the artifacts move side by side with what exists today:
 
 1. **Install Stashyard** ([Kubernetes](https://infinitedepo.github.io/stashyard/install/kubernetes-aks/), [VM](https://infinitedepo.github.io/stashyard/install/vm/)) and connect
    your identity provider ([SSO](https://infinitedepo.github.io/stashyard/configuration/#single-sign-on), [SCIM](https://infinitedepo.github.io/stashyard/how-to/scim/)).
-2. **Mirror the layout.** Artifactory's local, remote and virtual repositories map one to one onto Stashyard's
-   kinds. Declare them, with groups and permissions, in a [configuration as code](https://infinitedepo.github.io/stashyard/config-as-code/) file.
+2. **Import the configuration.** `stashyard admin artifactory-import -url <Artifactory URL> -token-file <file>
+   -dry-run` plans the import of Artifactory's local, remote and virtual repositories, users, groups and permission
+   targets, and lists every object and setting that does not map; without `-dry-run` it creates them. Running it
+   again changes only what differs. See [Import from Artifactory](https://infinitedepo.github.io/stashyard/how-to/artifactory-import/). Users are
+   created without a password, and remote repository credentials are not imported: set them afterwards.
 3. **Proxy Artifactory while you move.** For each Artifactory repository you still need, create a Stashyard remote
    repository whose URL is that repository's address (as Artifactory's own set-up instructions show it), with a
    read-only Artifactory user as `remote.username` and `remote.password`. Put it in a virtual repository with the

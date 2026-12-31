@@ -1,0 +1,8 @@
+{
+  "name": "_internal",
+  "email": "",
+  "admin": true,
+  "profileUpdatable": false,
+  "realm": "internal",
+  "groups": []
+}

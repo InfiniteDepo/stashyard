@@ -1,0 +1,26 @@
+{
+  "name": "Anything",
+  "repo": {
+    "include-patterns": [
+      "**"
+    ],
+    "exclude-patterns": [
+      ""
+    ],
+    "repositories": [
+      "ANY"
+    ],
+    "actions": {
+      "users": {
+        "anonymous": [
+          "read"
+        ]
+      },
+      "groups": {
+        "readers": [
+          "read"
+        ]
+      }
+    }
+  }
+}

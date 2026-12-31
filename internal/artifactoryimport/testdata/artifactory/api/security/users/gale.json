@@ -1,0 +1,9 @@
+{
+  "name": "gale",
+  "email": "gale@example.com",
+  "admin": false,
+  "profileUpdatable": true,
+  "realm": "internal",
+  "status": "disabled",
+  "groups": []
+}

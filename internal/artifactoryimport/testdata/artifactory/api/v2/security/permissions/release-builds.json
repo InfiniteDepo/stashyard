@@ -1,0 +1,28 @@
+{
+  "name": "release-builds",
+  "build": {
+    "include-patterns": [
+      "**"
+    ],
+    "exclude-patterns": [
+      ""
+    ],
+    "repositories": [
+      "artifactory-build-info"
+    ],
+    "actions": {
+      "groups": {
+        "Release Managers": [
+          "read",
+          "annotate",
+          "manage"
+        ]
+      },
+      "users": {
+        "ghost": [
+          "read"
+        ]
+      }
+    }
+  }
+}

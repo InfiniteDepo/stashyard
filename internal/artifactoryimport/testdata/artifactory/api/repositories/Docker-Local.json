@@ -1,0 +1,24 @@
+{
+  "key": "Docker-Local",
+  "rclass": "local",
+  "packageType": "docker",
+  "description": "Images",
+  "repoLayoutRef": "simple-default",
+  "dockerApiVersion": "V2",
+  "maxUniqueTags": 10,
+  "blockPushingSchema1": true,
+  "dockerTagRetention": 1,
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

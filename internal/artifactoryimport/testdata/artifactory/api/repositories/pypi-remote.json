@@ -1,0 +1,26 @@
+{
+  "key": "pypi-remote",
+  "rclass": "remote",
+  "packageType": "pypi",
+  "description": "",
+  "url": "https://user:CREDENTIAL-IN-URL-PLACEHOLDER@pypi.example.org/simple",
+  "repoLayoutRef": "simple-default",
+  "offline": true,
+  "socketTimeoutMillis": 15000,
+  "retrievalCachePeriodSecs": 0,
+  "pyPIRegistryUrl": "https://pypi.org",
+  "pyPIRepositorySuffix": "simple",
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

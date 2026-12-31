@@ -1,0 +1,10 @@
+{
+  "name": "ops",
+  "description": "Operations",
+  "autoJoin": false,
+  "realm": "ldap",
+  "adminPrivileges": false,
+  "external": true,
+  "userNames": [],
+  "policyManager": true
+}

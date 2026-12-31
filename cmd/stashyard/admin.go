@@ -23,7 +23,7 @@ import (
 const adminUsage = `Usage: stashyard admin <command> [flags] [args]
 
 Commands (through the REST API, as the signed-in user or -token):
-` + exportUsage + reposUsage + ciTrustUsage + `  users list
+` + exportUsage + reposUsage + ciTrustUsage + artifactoryImportUsage + `  users list
   users get <name>
   users create <name> [-admin] [-password-stdin] [-service -owner-group <group>] [-display-name <n>] [-email <e>]
   users disable <name> | enable <name> | delete <name>
@@ -138,6 +138,8 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		return adminExport(ctx, rest, stdout, stderr, lookup)
 	case "import":
 		return apply(ctx, rest, stdout, stderr, lookup)
+	case "artifactory-import":
+		return adminArtifactoryImport(ctx, rest, stdout, stderr, lookup)
 	}
 	if resource == "vuln" && len(rest) > 1 && rest[0] == "exceptions" {
 		rest = append([]string{"exceptions " + rest[1]}, rest[2:]...)

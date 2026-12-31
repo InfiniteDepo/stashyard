@@ -1,0 +1,26 @@
+{
+  "key": "libs-release-local",
+  "rclass": "local",
+  "packageType": "maven",
+  "description": "Released Java libraries",
+  "repoLayoutRef": "maven-2-default",
+  "handleReleases": true,
+  "handleSnapshots": false,
+  "checksumPolicyType": "server-generated-checksums",
+  "snapshotVersionBehavior": "unique",
+  "maxUniqueSnapshots": 0,
+  "suppressPomConsistencyChecks": false,
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

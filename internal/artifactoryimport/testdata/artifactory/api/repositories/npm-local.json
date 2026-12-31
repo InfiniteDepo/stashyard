@@ -1,0 +1,20 @@
+{
+  "key": "npm-local",
+  "rclass": "local",
+  "packageType": "npm",
+  "description": "",
+  "repoLayoutRef": "npm-default",
+  "includesPattern": "@acme/**",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

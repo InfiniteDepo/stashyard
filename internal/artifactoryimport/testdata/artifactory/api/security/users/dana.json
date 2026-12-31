@@ -1,0 +1,13 @@
+{
+  "name": "dana",
+  "email": "dana@example.com",
+  "admin": false,
+  "profileUpdatable": true,
+  "disableUIAccess": false,
+  "internalPasswordDisabled": false,
+  "realm": "internal",
+  "groups": [
+    "developers",
+    "readers"
+  ]
+}

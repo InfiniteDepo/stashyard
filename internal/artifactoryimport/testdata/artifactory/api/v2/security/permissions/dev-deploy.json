@@ -1,0 +1,53 @@
+{
+  "name": "dev-deploy",
+  "repo": {
+    "include-patterns": [
+      "com/acme/**",
+      "@acme/**"
+    ],
+    "exclude-patterns": [
+      "**/internal/**"
+    ],
+    "repositories": [
+      "libs-snapshot-local",
+      "npm-local",
+      "bower-remote"
+    ],
+    "actions": {
+      "users": {
+        "dana": [
+          "read",
+          "write",
+          "annotate"
+        ]
+      },
+      "groups": {
+        "developers": [
+          "read",
+          "write",
+          "delete",
+          "managedXrayMeta"
+        ]
+      }
+    }
+  },
+  "build": {
+    "include-patterns": [
+      "acme-app/**"
+    ],
+    "exclude-patterns": [
+      ""
+    ],
+    "repositories": [
+      "artifactory-build-info"
+    ],
+    "actions": {
+      "groups": {
+        "developers": [
+          "read",
+          "write"
+        ]
+      }
+    }
+  }
+}

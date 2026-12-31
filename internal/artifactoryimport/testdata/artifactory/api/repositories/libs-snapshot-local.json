@@ -1,0 +1,26 @@
+{
+  "key": "libs-snapshot-local",
+  "rclass": "local",
+  "packageType": "gradle",
+  "description": "Snapshot builds",
+  "repoLayoutRef": "gradle-default",
+  "handleReleases": false,
+  "handleSnapshots": true,
+  "checksumPolicyType": "client-checksums",
+  "snapshotVersionBehavior": "unique",
+  "maxUniqueSnapshots": 5,
+  "suppressPomConsistencyChecks": true,
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

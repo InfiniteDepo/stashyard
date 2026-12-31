@@ -1,0 +1,37 @@
+[
+  {
+    "name": "admin",
+    "uri": "https://artifactory.example.com/artifactory/api/security/users/admin",
+    "realm": "internal"
+  },
+  {
+    "name": "dana",
+    "uri": "https://artifactory.example.com/artifactory/api/security/users/dana",
+    "realm": "internal"
+  },
+  {
+    "name": "ellis",
+    "uri": "https://artifactory.example.com/artifactory/api/security/users/ellis",
+    "realm": "saml"
+  },
+  {
+    "name": "Fran.Example",
+    "uri": "https://artifactory.example.com/artifactory/api/security/users/Fran.Example",
+    "realm": "internal"
+  },
+  {
+    "name": "gale",
+    "uri": "https://artifactory.example.com/artifactory/api/security/users/gale",
+    "realm": "internal"
+  },
+  {
+    "name": "anonymous",
+    "uri": "https://artifactory.example.com/artifactory/api/security/users/anonymous",
+    "realm": "internal"
+  },
+  {
+    "name": "_internal",
+    "uri": "https://artifactory.example.com/artifactory/api/security/users/_internal",
+    "realm": "internal"
+  }
+]

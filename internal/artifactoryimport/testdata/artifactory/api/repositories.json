@@ -1,0 +1,93 @@
+[
+  {
+    "key": "libs-release-local",
+    "type": "LOCAL",
+    "description": "Released Java libraries",
+    "url": "https://artifactory.example.com/artifactory/libs-release-local",
+    "packageType": "Maven"
+  },
+  {
+    "key": "libs-snapshot-local",
+    "type": "LOCAL",
+    "description": "Snapshot builds",
+    "url": "https://artifactory.example.com/artifactory/libs-snapshot-local",
+    "packageType": "Gradle"
+  },
+  {
+    "key": "npm-local",
+    "type": "LOCAL",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/npm-local",
+    "packageType": "Npm"
+  },
+  {
+    "key": "Docker-Local",
+    "type": "LOCAL",
+    "description": "Images",
+    "url": "https://artifactory.example.com/artifactory/Docker-Local",
+    "packageType": "Docker"
+  },
+  {
+    "key": "maven-central",
+    "type": "REMOTE",
+    "description": "Maven Central mirror",
+    "url": "https://artifactory.example.com/artifactory/maven-central",
+    "packageType": "Maven"
+  },
+  {
+    "key": "npm-remote",
+    "type": "REMOTE",
+    "description": "npm registry mirror",
+    "url": "https://artifactory.example.com/artifactory/npm-remote",
+    "packageType": "Npm"
+  },
+  {
+    "key": "pypi-remote",
+    "type": "REMOTE",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/pypi-remote",
+    "packageType": "Pypi"
+  },
+  {
+    "key": "libs-release",
+    "type": "VIRTUAL",
+    "description": "All Java libraries",
+    "url": "https://artifactory.example.com/artifactory/libs-release",
+    "packageType": "Maven"
+  },
+  {
+    "key": "npm",
+    "type": "VIRTUAL",
+    "description": "npm for everyone",
+    "url": "https://artifactory.example.com/artifactory/npm",
+    "packageType": "Npm"
+  },
+  {
+    "key": "all-npm",
+    "type": "VIRTUAL",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/all-npm",
+    "packageType": "Npm"
+  },
+  {
+    "key": "fed-libs",
+    "type": "FEDERATED",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/fed-libs",
+    "packageType": "Maven"
+  },
+  {
+    "key": "bower-remote",
+    "type": "REMOTE",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/bower-remote",
+    "packageType": "Bower"
+  },
+  {
+    "key": "release-bundles",
+    "type": "RELEASE_BUNDLES",
+    "description": "",
+    "url": "https://artifactory.example.com/artifactory/release-bundles",
+    "packageType": "Releasebundles"
+  }
+]

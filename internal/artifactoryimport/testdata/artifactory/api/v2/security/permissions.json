@@ -1,0 +1,22 @@
+[
+  {
+    "name": "Anything",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/Anything"
+  },
+  {
+    "name": "dev-deploy",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/dev-deploy"
+  },
+  {
+    "name": "Any Remote",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/Any Remote"
+  },
+  {
+    "name": "release-builds",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/release-builds"
+  },
+  {
+    "name": "Distribution only",
+    "uri": "https://artifactory.example.com/artifactory/api/v2/security/permissions/Distribution only"
+  }
+]

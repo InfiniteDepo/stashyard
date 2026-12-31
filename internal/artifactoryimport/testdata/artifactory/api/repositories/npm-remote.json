@@ -1,0 +1,27 @@
+{
+  "key": "npm-remote",
+  "rclass": "remote",
+  "packageType": "npm",
+  "description": "npm registry mirror",
+  "url": "https://registry.example.org",
+  "repoLayoutRef": "npm-default",
+  "offline": false,
+  "socketTimeoutMillis": 15000,
+  "retrievalCachePeriodSecs": 7200,
+  "proxy": "corp-proxy",
+  "hardFail": false,
+  "storeArtifactsLocally": true,
+  "includesPattern": "**/*",
+  "excludesPattern": "**/private-*/**",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

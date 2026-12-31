@@ -1,0 +1,27 @@
+{
+  "key": "npm",
+  "rclass": "virtual",
+  "packageType": "npm",
+  "description": "npm for everyone",
+  "repositories": [
+    "npm-local",
+    "npm-remote"
+  ],
+  "defaultDeploymentRepo": "npm-local",
+  "repoLayoutRef": "npm-default",
+  "externalDependenciesEnabled": false,
+  "virtualRetrievalCachePeriodSecs": 600,
+  "includesPattern": "**/*",
+  "excludesPattern": "",
+  "xrayIndex": false,
+  "blackedOut": false,
+  "propertySets": [
+    "artifactory"
+  ],
+  "archiveBrowsingEnabled": false,
+  "priorityResolution": false,
+  "cdnRedirect": false,
+  "downloadRedirect": false,
+  "projectKey": "",
+  "environments": []
+}

@@ -1,0 +1,11 @@
+{
+  "name": "Release Managers",
+  "description": "Approve releases",
+  "autoJoin": false,
+  "realm": "internal",
+  "adminPrivileges": true,
+  "external": false,
+  "userNames": [
+    "ellis"
+  ]
+}
